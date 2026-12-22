@@ -271,10 +271,10 @@ final class OPDUnlockSettingsStore: ObservableObject {
                 if (resp?["ok"] as? Bool) == true {
                     self.apply(resp)
                     self.feedbackIsError = false
-                    self.feedbackText = "已安全还原原生登录界面"
+                    self.feedbackText = OPDL10n.s(en: "Native login screen restored", zh: "已安全还原原生登录界面")
                 } else {
                     self.feedbackIsError = true
-                    self.feedbackText = "停用失败：\((resp?["error"] as? String) ?? "服务未响应")"
+                    self.feedbackText = OPDL10n.s(en: "Deactivation failed: \((resp?["error"] as? String) ?? "Service not responding")", zh: "停用失败：\((resp?["error"] as? String) ?? "服务未响应")")
                 }
             }
         }
@@ -294,11 +294,11 @@ final class OPDUnlockSettingsStore: ObservableObject {
                 if (resp?["ok"] as? Bool) == true {
                     self.apply(resp)
                     self.feedbackIsError = false
-                    self.feedbackText = "已启用触控 PIN / 手势锁屏"
+                    self.feedbackText = OPDL10n.s(en: "Touch PIN/pattern lock enabled", zh: "已启用触控 PIN / 手势锁屏")
                     completion(true, self.feedbackText)
                 } else {
                     let err = (resp?["error"] as? String) ?? "daemon_unreachable"
-                    let msg = (err == "invalid_macos_password") ? "系统登录密码不正确" : "启用失败：\(err)"
+                    let msg = (err == "invalid_macos_password") ? OPDL10n.s(en: "Incorrect macOS login password", zh: "系统登录密码不正确") : OPDL10n.s(en: "Activation failed: \(err)", zh: "启用失败：\(err)")
                     self.feedbackIsError = true
                     self.feedbackText = msg
                     completion(false, msg)
@@ -327,7 +327,7 @@ final class OPDUnlockSettingsStore: ObservableObject {
                     self.busy = false
                     self.apply(enResp ?? resp)
                     self.feedbackIsError = false
-                    self.feedbackText = "已保存 \(pin.count) 位 PIN 并启用触控解锁"
+                    self.feedbackText = OPDL10n.s(en: "\(pin.count)-digit PIN saved and touch unlock enabled", zh: "已保存 \(pin.count) 位 PIN 并启用触控解锁")
                     completion(true, self.feedbackText)
                 }
                 return
@@ -337,11 +337,11 @@ final class OPDUnlockSettingsStore: ObservableObject {
                 if (resp?["ok"] as? Bool) == true {
                     self.apply(resp)
                     self.feedbackIsError = false
-                    self.feedbackText = "已更新 \(pin.count) 位 PIN 密码"
+                    self.feedbackText = OPDL10n.s(en: "\(pin.count)-digit PIN updated", zh: "已更新 \(pin.count) 位 PIN 密码")
                     completion(true, self.feedbackText)
                 } else {
                     let err = (resp?["error"] as? String) ?? "daemon_unreachable"
-                    let msg = (err == "invalid_macos_password") ? "系统登录密码错误" : "保存失败：\(err)"
+                    let msg = (err == "invalid_macos_password") ? OPDL10n.s(en: "Incorrect macOS login password", zh: "系统登录密码错误") : OPDL10n.s(en: "Failed to save: \(err)", zh: "保存失败：\(err)")
                     self.feedbackIsError = true
                     self.feedbackText = msg
                     completion(false, msg)
@@ -371,7 +371,7 @@ final class OPDUnlockSettingsStore: ObservableObject {
                     self.busy = false
                     self.apply(enResp ?? resp)
                     self.feedbackIsError = false
-                    self.feedbackText = "已保存手势并启用触控解锁"
+                    self.feedbackText = OPDL10n.s(en: "Gesture saved and touch unlock enabled", zh: "已保存手势并启用触控解锁")
                     completion(true, self.feedbackText)
                 }
                 return
@@ -381,11 +381,11 @@ final class OPDUnlockSettingsStore: ObservableObject {
                 if (resp?["ok"] as? Bool) == true {
                     self.apply(resp)
                     self.feedbackIsError = false
-                    self.feedbackText = "已更新 3×3 九宫格手势"
+                    self.feedbackText = OPDL10n.s(en: "Updated 3×3 pattern", zh: "已更新 3×3 九宫格手势")
                     completion(true, self.feedbackText)
                 } else {
                     let err = (resp?["error"] as? String) ?? "daemon_unreachable"
-                    let msg = (err == "invalid_macos_password") ? "系统登录密码错误" : "保存失败：\(err)"
+                    let msg = (err == "invalid_macos_password") ? OPDL10n.s(en: "Incorrect macOS login password", zh: "系统登录密码错误") : OPDL10n.s(en: "Failed to save: \(err)", zh: "保存失败：\(err)")
                     self.feedbackIsError = true
                     self.feedbackText = msg
                     completion(false, msg)
@@ -408,12 +408,12 @@ final class OPDUnlockSettingsStore: ObservableObject {
                 if (resp?["ok"] as? Bool) == true {
                     self.apply(resp)
                     self.feedbackIsError = false
-                    self.feedbackText = "已重置错误计数"
+                    self.feedbackText = OPDL10n.s(en: "Error count reset", zh: "已重置错误计数")
                     completion(true, self.feedbackText)
                 } else {
                     let err = (resp?["error"] as? String) ?? "failed"
                     self.feedbackIsError = true
-                    self.feedbackText = (err == "invalid_macos_password") ? "系统登录密码错误" : "重置失败"
+                    self.feedbackText = (err == "invalid_macos_password") ? OPDL10n.s(en: "Incorrect macOS login password", zh: "系统登录密码错误") : OPDL10n.s(en: "Reset failed", zh: "重置失败")
                     completion(false, self.feedbackText)
                 }
             }
@@ -528,13 +528,13 @@ struct OPDUnlockControlCard: View {
     @State private var localErr: Bool = false
 
     private var subtitleText: String {
-        if !unlockStore.daemonReachable { return "后台服务未连接" }
+        if !unlockStore.daemonReachable { return OPDL10n.s(en: "The background service is not connected", zh: "后台服务未连接") }
         if !unlockStore.authdbEnabled {
-            if unlockStore.pinEnabled || unlockStore.patternEnabled { return "已配置 · 未启用" }
-            return "未配置"
+            if unlockStore.pinEnabled || unlockStore.patternEnabled { return OPDL10n.s(en: "Configured · Not enabled", zh: "已配置 · 未启用") }
+            return OPDL10n.s(en: "Not configured", zh: "未配置")
         }
-        let modeName = unlockStore.defaultMode == "pattern" ? "九宫格手势" : "\(unlockStore.pinLength) 位 PIN"
-        return "已启用 · \(modeName)"
+        let modeName = unlockStore.defaultMode == "pattern" ? OPDL10n.s(en: "3×3 Pattern", zh: "九宫格手势") : OPDL10n.s(en: "\(unlockStore.pinLength) digit PIN", zh: "\(unlockStore.pinLength) 位 PIN")
+        return OPDL10n.s(en: "Enabled · \(modeName)", zh: "已启用 · \(modeName)")
     }
 
     var body: some View {
@@ -556,7 +556,7 @@ struct OPDUnlockControlCard: View {
                                 .foregroundStyle(unlockStore.authdbEnabled ? kUnlockBlue : Color.white.opacity(0.92))
                         }
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("触控解锁")
+                            Text(OPDL10n.s(en: "Touch to unlock", zh: "触控解锁"))
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .shadow(color: .black.opacity(0.28), radius: 2, y: 0.5)
@@ -585,7 +585,7 @@ struct OPDUnlockControlCard: View {
                         .background(Color.white.opacity(0.16), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .help("立即锁屏")
+                .help(OPDL10n.s(en: "Lock screen now", zh: "立即锁屏"))
 
                 Button {
                     withAnimation(.snappy(duration: 0.22)) {
@@ -614,7 +614,7 @@ struct OPDUnlockControlCard: View {
                 VStack(alignment: .leading, spacing: 9) {
                     // Master Enable / Disable switch
                     HStack {
-                        Text("启用大按钮 PIN / 手势锁屏")
+                        Text(OPDL10n.s(en: "Enable large-button PIN/pattern lock", zh: "启用大按钮 PIN / 手势锁屏"))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.white.opacity(0.95))
                         Spacer()
@@ -642,17 +642,17 @@ struct OPDUnlockControlCard: View {
 
                     // Default Unlock Method picker
                     HStack {
-                        Text("默认方式")
+                        Text(OPDL10n.s(en: "Default mode", zh: "默认方式"))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.white.opacity(0.92))
                         Spacer()
                         HStack(spacing: 4) {
-                            modeChoiceChip("PIN 密码", icon: "circle.grid.3x3.fill",
+                            modeChoiceChip(OPDL10n.s(en: "PIN", zh: "PIN 密码"), icon: "circle.grid.3x3.fill",
                                            active: unlockStore.defaultMode == "pin",
                                            enabled: unlockStore.pinEnabled) {
                                 unlockStore.updatePrefs(defaultMode: "pin")
                             }
-                            modeChoiceChip("九宫格手势", icon: "point.3.connected.trianglepath.dotted",
+                            modeChoiceChip(OPDL10n.s(en: "3×3 Pattern", zh: "九宫格手势"), icon: "point.3.connected.trianglepath.dotted",
                                            active: unlockStore.defaultMode == "pattern",
                                            enabled: unlockStore.patternEnabled) {
                                 unlockStore.updatePrefs(defaultMode: "pattern")
@@ -662,20 +662,20 @@ struct OPDUnlockControlCard: View {
 
                     // One-handed bias picker
                     HStack {
-                        Text("单手偏置")
+                        Text(OPDL10n.s(en: "One-handed bias", zh: "单手偏置"))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.white.opacity(0.92))
                         Spacer()
                         HStack(spacing: 4) {
-                            handChoiceChip("偏左", icon: "arrow.left.to.line", key: "left")
-                            handChoiceChip("居中", icon: "align.horizontal.center.fill", key: "center")
-                            handChoiceChip("偏右", icon: "arrow.right.to.line", key: "right")
+                            handChoiceChip(OPDL10n.s(en: "Left", zh: "偏左"), icon: "arrow.left.to.line", key: "left")
+                            handChoiceChip(OPDL10n.s(en: "Center", zh: "居中"), icon: "align.horizontal.center.fill", key: "center")
+                            handChoiceChip(OPDL10n.s(en: "Right", zh: "偏右"), icon: "arrow.right.to.line", key: "right")
                         }
                     }
 
                     // Hide pattern trail toggle
                     HStack {
-                        Text("手势隐私模式（隐藏连线）")
+                        Text(OPDL10n.s(en: "Gesture privacy mode (hidden connections)", zh: "手势隐私模式（隐藏连线）"))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.white.opacity(0.92))
                         Spacer()
@@ -695,8 +695,8 @@ struct OPDUnlockControlCard: View {
                                 .font(.system(size: 11))
                                 .foregroundStyle(.orange)
                             Text(unlockStore.forceNativePassword
-                                 ? "已锁定：需使用系统密码解锁"
-                                 : "累计错误 \(unlockStore.failCount) 次")
+                                 ? OPDL10n.s(en: "Locked: Use your macOS password to unlock", zh: "已锁定：需使用系统密码解锁")
+                                 : OPDL10n.s(en: "Failed attempts: \(unlockStore.failCount)", zh: "累计错误 \(unlockStore.failCount) 次"))
                                 .font(.system(size: 10.5, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.88))
                             Spacer()
@@ -706,20 +706,20 @@ struct OPDUnlockControlCard: View {
                     // Action buttons: Set PIN / Record Pattern / Sync Password
                     HStack(spacing: 6) {
                         actionPill(icon: "circle.grid.3x3.fill",
-                                   label: unlockStore.pinEnabled ? "改 PIN" : "设 PIN") {
+                                   label: unlockStore.pinEnabled ? OPDL10n.s(en: "Change PIN", zh: "改 PIN") : OPDL10n.s(en: "Set PIN", zh: "设 PIN")) {
                             editor = (editor == .pin) ? .none : .pin
                             macosPassword = ""
                             newPin = ""
                             localMsg = ""
                         }
                         actionPill(icon: "point.3.connected.trianglepath.dotted",
-                                   label: unlockStore.patternEnabled ? "改手势" : "录手势") {
+                                   label: unlockStore.patternEnabled ? OPDL10n.s(en: "Change gesture", zh: "改手势") : OPDL10n.s(en: "Record gestures", zh: "录手势")) {
                             editor = (editor == .pattern) ? .none : .pattern
                             macosPassword = ""
                             recordedPattern = []
                             localMsg = ""
                         }
-                        actionPill(icon: "arrow.triangle.2.circlepath", label: "同步密码") {
+                        actionPill(icon: "arrow.triangle.2.circlepath", label: OPDL10n.s(en: "Sync password", zh: "同步密码")) {
                             editor = (editor == .syncPassword) ? .none : .syncPassword
                             macosPassword = ""
                             newPin = ""
@@ -760,7 +760,7 @@ struct OPDUnlockControlCard: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.9))
 
-            SecureField("输入当前 macOS 登录密码校验", text: $macosPassword)
+            SecureField(OPDL10n.s(en: "Enter your current macOS login password", zh: "输入当前 macOS 登录密码校验"), text: $macosPassword)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
                 .foregroundStyle(.white)
@@ -769,7 +769,7 @@ struct OPDUnlockControlCard: View {
                 .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
 
             if editor == .pin || editor == .syncPassword {
-                SecureField("输入 4 或 6 位数字 PIN", text: $newPin)
+                SecureField(OPDL10n.s(en: "Enter your 4 or 6 digit PIN", zh: "输入 4 或 6 位数字 PIN"), text: $newPin)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .foregroundStyle(.white)
@@ -784,7 +784,7 @@ struct OPDUnlockControlCard: View {
                     OPDMiniPatternRecorder(recordedNodes: $recordedPattern)
                     Spacer()
                 }
-                Text(recordedPattern.count >= 4 ? "已录制 \(recordedPattern.count) 个节点" : "请至少连接 4 个节点")
+                Text(recordedPattern.count >= 4 ? OPDL10n.s(en: "\(recordedPattern.count) nodes recorded", zh: "已录制 \(recordedPattern.count) 个节点") : OPDL10n.s(en: "Connect at least 4 nodes", zh: "请至少连接 4 个节点"))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.white.opacity(0.75))
             }
@@ -796,7 +796,7 @@ struct OPDUnlockControlCard: View {
             }
 
             HStack(spacing: 8) {
-                Button("取消") {
+                Button(OPDL10n.s(en: "Cancel", zh: "取消")) {
                     editor = .none
                     macosPassword = ""
                     newPin = ""
@@ -811,7 +811,7 @@ struct OPDUnlockControlCard: View {
 
                 Spacer()
 
-                Button(unlockStore.busy ? "校验中..." : "确认保存") {
+                Button(unlockStore.busy ? OPDL10n.s(en: "Verifying...", zh: "校验中...") : OPDL10n.s(en: "Confirm & Save", zh: "确认保存")) {
                     commitEditor()
                 }
                 .buttonStyle(.plain)
@@ -829,10 +829,10 @@ struct OPDUnlockControlCard: View {
 
     private var editorTitle: String {
         switch editor {
-        case .pin:          return "设置 / 修改数字 PIN（4–8 位）"
-        case .pattern:      return "录制 3×3 九宫格解锁手势"
-        case .enableAuth:   return "校验系统密码以启用触控锁屏"
-        case .syncPassword: return "系统改密后重新加密同步 Vault"
+        case .pin:          return OPDL10n.s(en: "Set/modify numeric PIN (4–8 digits)", zh: "设置 / 修改数字 PIN（4–8 位）")
+        case .pattern:      return OPDL10n.s(en: "Record 3×3 unlock pattern", zh: "录制 3×3 九宫格解锁手势")
+        case .enableAuth:   return OPDL10n.s(en: "Verify your macOS password to enable touch unlock", zh: "校验系统密码以启用触控锁屏")
+        case .syncPassword: return OPDL10n.s(en: "Re-encrypt and synchronize the Vault after changing your macOS password", zh: "系统改密后重新加密同步 Vault")
         case .none:         return ""
         }
     }
@@ -841,14 +841,14 @@ struct OPDUnlockControlCard: View {
         localMsg = ""
         localErr = false
         guard !macosPassword.isEmpty else {
-            localErr = true; localMsg = "请先输入当前 macOS 登录密码"; return
+            localErr = true; localMsg = OPDL10n.s(en: "Please enter your current macOS login password first", zh: "请先输入当前 macOS 登录密码"); return
         }
         let pw = macosPassword
         switch editor {
         case .pin, .syncPassword:
             let digits = newPin.filter(\.isNumber)
             guard digits.count >= 4 && digits.count <= 8 && digits == newPin else {
-                localErr = true; localMsg = "PIN 需为 4–8 位纯数字"; return
+                localErr = true; localMsg = OPDL10n.s(en: "PIN must be 4–8 digits", zh: "PIN 需为 4–8 位纯数字"); return
             }
             unlockStore.savePin(pin: digits, password: pw, autoEnable: !unlockStore.authdbEnabled) { ok, msg in
                 if ok { editor = .none; macosPassword = ""; newPin = "" }
@@ -856,7 +856,7 @@ struct OPDUnlockControlCard: View {
             }
         case .pattern:
             guard recordedPattern.count >= 4 else {
-                localErr = true; localMsg = "手势至少需连接 4 个节点"; return
+                localErr = true; localMsg = OPDL10n.s(en: "Gestures need to be connected to at least 4 nodes", zh: "手势至少需连接 4 个节点"); return
             }
             unlockStore.savePattern(nodes: recordedPattern, password: pw, autoEnable: !unlockStore.authdbEnabled) { ok, msg in
                 if ok { editor = .none; macosPassword = ""; recordedPattern = [] }
