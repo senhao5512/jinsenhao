@@ -772,8 +772,10 @@ std::string handleRequest(const std::string &req, const PeerInfo &peer) {
             }
             secureZeroString(pass);
         }
+        bool allowPasswordOnly = false;
+        (void)json_detail::findJsonBool(req, "allowPasswordOnly", allowPasswordOnly);
         std::string err;
-        if (!enableAuthDb(err)) return errJson("enable_authdb_failed", err);
+        if (!enableAuthDb(err, allowPasswordOnly)) return errJson("enable_authdb_failed", err);
         os_log(OS_LOG_DEFAULT, "[opd-unlockd] enable_authdb OK");
         return buildStatusJson();
     }

@@ -440,11 +440,65 @@ inline bool setAutoLogin(bool enable, const std::string &username = "macos") {
     }
 }
 
-inline bool enableAuthDb(std::string &errMsg) {
+inline bool ensureBackupDir() {
+    if (!ensureBaseDir()) return false;
+    struct stat st = {};
+    if (stat(kBackupDir, &st) != 0) {
+        if (mkdir(kBackupDir, 0700) != 0) return false;
+    }
+    chmod(kBackupDir, 0700);
+    chown(kBackupDir, 0, 0);
+    return true;
+}
+
+inline bool backupAuthDbIfMissing(std::string &errMsg) {
+    std::string consolePath = std::string(kBackupDir) + "/system.login.console.plist";
+    std::string ssPath = std::string(kBackupDir) + "/system.login.screensaver.plist";
+    const bool hasConsole = (access(consolePath.c_str(), R_OK) == 0);
+    const bool hasSS = (access(ssPath.c_str(), R_OK) == 0);
+    if (hasConsole && hasSS) return true;
+
+    if (!ensureBackupDir()) {
+        errMsg = "Failed to create OPDUnlock backup directory";
+        return false;
+    }
+    if (!hasConsole) {
+        if (isAuthDbEnabled()) {
+            errMsg = "Missing backup system.login.console.plist while OPDUnlockPlugin is active";
+            return false;
+        }
+        std::string xml;
+        if (!runTask(@"/usr/bin/security", @[@"authorizationdb", @"read", @"system.login.console"], nil, &xml) || xml.empty()) {
+            errMsg = "Failed to backup system.login.console";
+            return false;
+        }
+        if (!writeTextFileAtomic(consolePath.c_str(), xml, 0600)) {
+            errMsg = "Failed to save backup system.login.console.plist";
+            return false;
+        }
+    }
+    if (!hasSS) {
+        std::string xml;
+        if (!runTask(@"/usr/bin/security", @[@"authorizationdb", @"read", @"system.login.screensaver"], nil, &xml) || xml.empty()) {
+            errMsg = "Failed to backup system.login.screensaver";
+            return false;
+        }
+        if (!writeTextFileAtomic(ssPath.c_str(), xml, 0600)) {
+            errMsg = "Failed to save backup system.login.screensaver.plist";
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool enableAuthDb(std::string &errMsg, bool allowPasswordOnly = false) {
     @autoreleasepool {
         // Safety check: refuse to enable if plugin bundle or backup is missing or no vault slot is enabled
         if (access(kPluginBundle, R_OK) != 0) {
             errMsg = "OPDUnlockPlugin.bundle is not installed in /Library/Security/SecurityAgentPlugins/";
+            return false;
+        }
+        if (!backupAuthDbIfMissing(errMsg)) {
             return false;
         }
         NSString *bakPath = [NSString stringWithFormat:@"%s/system.login.console.plist", kBackupDir];
@@ -454,7 +508,8 @@ inline bool enableAuthDb(std::string &errMsg) {
             return false;
         }
         opd_unlock::VaultEnvelope env;
-        if (!loadVault(env) || (!env.pinSlot.enabled && !env.patternSlot.enabled)) {
+        const bool hasSecret = loadVault(env) && (env.pinSlot.enabled || env.patternSlot.enabled);
+        if (!opd_unlock::shouldAllowEnableAuthDb(hasSecret, allowPasswordOnly)) {
             errMsg = "No PIN or pattern configured in vault";
             return false;
         }

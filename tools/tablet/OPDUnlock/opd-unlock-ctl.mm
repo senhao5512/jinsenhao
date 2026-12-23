@@ -44,7 +44,7 @@ void usage() {
         "  opd-unlock-ctl verify-pattern <pattern>\n"
         "  opd-unlock-ctl set-prefs [--default-mode pin|pattern] [--handedness center|left|right] [--hide-pattern 0|1]\n"
         "  opd-unlock-ctl reset-lockout\n"
-        "  opd-unlock-ctl enable-authdb\n"
+        "  opd-unlock-ctl enable-authdb [--keep-autologin] [--password-only]\n"
         "  opd-unlock-ctl disable-authdb [--enable-autologin]\n"
         "  opd-unlock-ctl autologin <on|off> [user]\n"
         "  opd-unlock-ctl switch\n");
@@ -353,11 +353,13 @@ int main(int argc, char **argv) {
     if (cmd == "enable-authdb") {
         if (!requireRoot("enable-authdb")) return 1;
         bool keepAuto = false;
+        bool passwordOnly = false;
         for (int i = 2; i < argc; ++i) {
             if (strcmp(argv[i], "--keep-autologin") == 0) keepAuto = true;
+            else if (strcmp(argv[i], "--password-only") == 0) passwordOnly = true;
         }
         std::string err;
-        if (!enableAuthDb(err)) {
+        if (!enableAuthDb(err, passwordOnly)) {
             fprintf(stderr, "FAIL: enable-authdb: %s\n", err.c_str());
             return 1;
         }

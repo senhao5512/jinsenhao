@@ -3018,6 +3018,7 @@ sources = [
     dpu_probe_src,
     hw_survey_src,
     buttons_src,
+    KITS / 'Opd2515ButtonsProto.h',
     *qcom_srcs,
     KITS / 'Opd2515FwSlot.h',
     fw_src,

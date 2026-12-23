@@ -280,7 +280,7 @@ final class OPDUnlockSettingsStore: ObservableObject {
         }
     }
 
-    func enableUnlock(password: String, completion: @escaping (Bool, String) -> Void) {
+    func enableUnlock(password: String, allowPasswordOnly: Bool = false, completion: @escaping (Bool, String) -> Void) {
         let user = username
         busy = true
         Task.detached(priority: .userInitiated) {
@@ -288,13 +288,16 @@ final class OPDUnlockSettingsStore: ObservableObject {
                 "cmd": "enable_authdb",
                 "username": user,
                 "password": password,
+                "allowPasswordOnly": allowPasswordOnly,
             ])
             await MainActor.run {
                 self.busy = false
                 if (resp?["ok"] as? Bool) == true {
                     self.apply(resp)
                     self.feedbackIsError = false
-                    self.feedbackText = "已启用触控 PIN / 手势锁屏"
+                    self.feedbackText = (self.pinEnabled || self.patternEnabled)
+                        ? "已启用触控 PIN / 手势锁屏"
+                        : "已启用系统密码触控键盘锁屏"
                     completion(true, self.feedbackText)
                 } else {
                     let err = (resp?["error"] as? String) ?? "daemon_unreachable"
@@ -531,7 +534,10 @@ struct OPDUnlockControlCard: View {
         if !unlockStore.daemonReachable { return "后台服务未连接" }
         if !unlockStore.authdbEnabled {
             if unlockStore.pinEnabled || unlockStore.patternEnabled { return "已配置 · 未启用" }
-            return "未配置"
+            return "未启用（可开系统密码键盘）"
+        }
+        if !unlockStore.pinEnabled && !unlockStore.patternEnabled {
+            return "已启用 · 系统密码键盘"
         }
         let modeName = unlockStore.defaultMode == "pattern" ? "九宫格手势" : "\(unlockStore.pinLength) 位 PIN"
         return "已启用 · \(modeName)"
@@ -614,7 +620,7 @@ struct OPDUnlockControlCard: View {
                 VStack(alignment: .leading, spacing: 9) {
                     // Master Enable / Disable switch
                     HStack {
-                        Text("启用大按钮 PIN / 手势锁屏")
+                        Text("启用触控锁屏（PIN / 手势 / 密码键盘）")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.white.opacity(0.95))
                         Spacer()
@@ -623,14 +629,9 @@ struct OPDUnlockControlCard: View {
                             set: { wantOn in
                                 if !wantOn {
                                     unlockStore.disableUnlock(reenableAutoLogin: false)
-                                } else if unlockStore.pinEnabled || unlockStore.patternEnabled {
+                                } else {
                                     editor = .enableAuth
                                     macosPassword = ""
-                                    localMsg = ""
-                                } else {
-                                    editor = .pin
-                                    macosPassword = ""
-                                    newPin = ""
                                     localMsg = ""
                                 }
                             }
@@ -863,7 +864,8 @@ struct OPDUnlockControlCard: View {
                 else { localErr = true; localMsg = msg }
             }
         case .enableAuth:
-            unlockStore.enableUnlock(password: pw) { ok, msg in
+            let pwOnly = !unlockStore.pinEnabled && !unlockStore.patternEnabled
+            unlockStore.enableUnlock(password: pw, allowPasswordOnly: pwOnly) { ok, msg in
                 if ok { editor = .none; macosPassword = "" }
                 else { localErr = true; localMsg = msg }
             }
