@@ -264,7 +264,9 @@ private:
     dispatch_queue_t ispQueue = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
 
     const uint32_t blackLevel = (_camId == kCamFront) ? 65u : 64u;
-    const bool mirrorX        = (_camId == kCamFront);
+    // Sensor readout orientation: Front (SC820CS) is naturally oriented, while Rear (SC1320CS)
+    // is horizontally reversed. Mirror only the rear so both cameras output natural (unmirrored) images.
+    const bool mirrorX        = (_camId == kCamRear);
     uint64_t lastSeq = 0ULL;
     initIspState(&_isp);
 
@@ -611,7 +613,8 @@ static int runSelfTest(const char *which) {
                 const uint32_t rot = computeUprightRotationCw(cam, ev.displayRotDeg);
                 debayerRaw10ToNv12(raw, info.width, info.height, info.stride,
                                    (cam == kCamFront) ? 65u : 64u, rot,
-                                   yBuf.data(), outW, uvBuf.data(), outW, outW, outH, &isp);
+                                   yBuf.data(), outW, uvBuf.data(), outW, outW, outH, &isp,
+                                   cam == kCamRear);
                 got++;
             }
         }

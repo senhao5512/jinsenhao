@@ -280,14 +280,12 @@ static inline bool stepAutoExposure(uint32_t *ioLineCount,
 }
 
 // Compute effective CW rotation (0/90/180/270) to make sensor image upright for current tablet display rotation.
-// Live-verified on OPD2515 in both landscape (disp=270) and portrait (disp=0):
-//   Front (SC820CS):  (270 + disp) % 360 -> disp=0: 270°, disp=90: 0°,   disp=180: 90°,  disp=270: 180°
-//   Rear  (SC1320CS): (90  + disp) % 360 -> disp=0: 90°,  disp=90: 180°, disp=180: 270°, disp=270: 0°
+// Both sensors share the same landscape-natural mount orientation, so both use (90 + disp) % 360:
+//   disp=0: 90°, disp=90: 180°, disp=180: 270°, disp=270: 0°.
+// Horizontal mirroring is handled per sensor readout in OPDCameraExtension.mm.
 static inline uint32_t computeUprightRotationCw(CamId cam, uint32_t displayRotCwDeg) {
+    (void)cam;
     const uint32_t disp = (displayRotCwDeg / 90u) * 90u % 360u;
-    if (cam == kCamFront) {
-        return (270u + disp) % 360u;
-    }
     return (90u + disp) % 360u;
 }
 

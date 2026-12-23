@@ -152,11 +152,11 @@ static void testAeRingAndRotation() {
     dummySlot[250] = 0x34u; // head + tail both written -> whole!
     EXPECT_TRUE(isRingBufferFrameWhole(dummySlot, sizeof(dummySlot), kCamBufFillByte));
 
-    // Upright rotation (live-verified on OPD2515 Front SC820CS & Rear SC1320CS in portrait & landscape)
-    EXPECT_EQ(computeUprightRotationCw(kCamFront, 0u), 270u);
-    EXPECT_EQ(computeUprightRotationCw(kCamFront, 90u), 0u);
-    EXPECT_EQ(computeUprightRotationCw(kCamFront, 180u), 90u);
-    EXPECT_EQ(computeUprightRotationCw(kCamFront, 270u), 180u);
+    // Upright rotation: both sensors share the same mount orientation; horizontal mirroring is applied per sensor readout orientation (rear).
+    EXPECT_EQ(computeUprightRotationCw(kCamFront, 0u), 90u);
+    EXPECT_EQ(computeUprightRotationCw(kCamFront, 90u), 180u);
+    EXPECT_EQ(computeUprightRotationCw(kCamFront, 180u), 270u);
+    EXPECT_EQ(computeUprightRotationCw(kCamFront, 270u), 0u);
     EXPECT_EQ(computeUprightRotationCw(kCamRear, 0u), 90u);
     EXPECT_EQ(computeUprightRotationCw(kCamRear, 90u), 180u);
     EXPECT_EQ(computeUprightRotationCw(kCamRear, 180u), 270u);
