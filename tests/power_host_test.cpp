@@ -960,6 +960,71 @@ static void testGov12msTickTimingContracts() {
     assert(sd.stepDie(1200) == 1u); // 8th consecutive 12 ms tick (96 ms) -> latched
 }
 
+static void testStandby1wUfsAh8AndDarkPolicies() {
+    // 1. JEDEC JESD223E (UFSHCI 4.0 Section 5.2.6) REG_AHIT encoding & fault guards:
+    //    scale=3 (1 ms) -> bits[12:10]=0x0c00; timer bits[9:0] in [0..1023].
+    uint32_t reg = 0xdeadbeefu;
+    assert(ufsAh8ValidateAndEncode(0xd5c7031fu, 0x1800u, 10u, &reg) && reg == 0x0c0au);
+    assert(ufsAh8ValidateAndEncode(0xd5c7031fu, 0x1800u, 1u, &reg) && reg == 0x0c01u);
+    assert(ufsAh8ValidateAndEncode(0xd5c7031fu, 0x1800u, 1023u, &reg) && reg == 0x0fffu);
+    assert(ufsAh8ValidateAndEncode(0xd5c7031fu, 0x1800u, 0u, &reg) && reg == 0x0000u);
+    assert(ufsAh8ValidateAndEncode(0xd5c7031fu, 0u, 0u, &reg) && reg == 0x0000u); // disable allowed even if HCLKDIV=0
+    assert(!ufsAh8ValidateAndEncode(0xd5c7031fu, 0u, 10u, &reg));                // refuse unclocked HCLKDIV=0
+    assert(!ufsAh8ValidateAndEncode(0xd5c7031fu, 0x1800u, 1024u, &reg));         // refuse >10-bit overflow
+    assert(!ufsAh8ValidateAndEncode(0xd547031fu, 0x1800u, 10u, &reg));           // refuse CAP.AUTOH8(bit23)=0
+    assert(!ufsAh8ValidateAndEncode(0xffffffffu, 0x1800u, 10u, &reg));           // refuse all-0xFF MMIO bus fault
+    assert(!ufsAh8ValidateAndEncode(0xd5c7031fu, 0xffffffffu, 10u, &reg));       // refuse all-0xFF HCLKDIV bus fault
+    assert(!ufsAh8ValidateAndEncode(0xd5c7031fu, 0x1800u, 10u, nullptr));        // refuse null out-pointer
+
+    // 2. Settled screen-off (`pacedOff`) 557 MHz CPU ceiling (without altering screenOffCeiling 1200 MHz)
+    const ScmiPerfLevel lvls[5] = {
+        { 0u,  384000u },
+        { 1u,  556800u },
+        { 2u,  960000u },
+        { 3u, 1190400u },
+        { 4u, 2400000u },
+    };
+    assert(screenOffCeiling(lvls, 5u, 4u, true) == 3u);        // stock 1200 MHz contract intact
+    assert(darkStandbyCpuCeiling(lvls, 5u, 4u, true) == 1u);   // settled standby caps to 556.8 MHz
+    assert(darkStandbyCpuCeiling(lvls, 5u, 0u, true) == 0u);   // respects lower thermal ceiling (384 MHz)
+    assert(darkStandbyCpuCeiling(lvls, 5u, 4u, false) == 4u);  // instant restore on wake
+
+    // 3. Dark DDR 2-tick cooldown + Wave 4B P0 UFS boost preservation
+    constexpr DdrCpuAutoConfig kStock = {};
+    assert(kStock.downStreakTicks == 40u);
+    const DdrCpuAutoConfig darkCfg = darkStandbyDdrConfig(kStock);
+    assert(darkCfg.downStreakTicks == 2u && darkCfg.lowKbps == kStock.lowKbps && darkCfg.highKbps == kStock.highKbps);
+    DdrAutoState st = { 0, 0u, 0u };
+    // Non-UFS quiet in pacedOff never upshifts
+    for (int i = 0; i < 10; ++i) {
+        assert(ddrAutoStepCpuOnly(darkCfg, st, 0u, 0u, 0u, 0u, false, false, false) == 0u);
+    }
+    // UFS read boosts immediately to 16.5 GB/s and holds while active
+    assert(ddrAutoStepCpuOnly(darkCfg, st, 0u, 0u, 0u, 0u, false, true, false) == kStock.highKbps);
+    st.state = 1;
+    assert(ddrAutoStepCpuOnly(darkCfg, st, 0u, 0u, 0u, 0u, false, true, false) == 0u && st.downStreak == 0u);
+    // Quiet for 2 ticks drops back to 4.8 GB/s
+    assert(ddrAutoStepCpuOnly(darkCfg, st, 0u, 0u, 0u, 0u, false, false, false) == 0u && st.downStreak == 1u);
+    assert(ddrAutoStepCpuOnly(darkCfg, st, 0u, 0u, 0u, 0u, false, false, false) == kStock.lowKbps);
+
+    // 4. Auto C4 <-> CL5 transition state machine (never overrides manual modes or active pm sleep)
+    bool applied = false;
+    uint32_t outMode = 0u;
+    assert(!darkCl5ModeTransition(false, false, true, 1u, applied, outMode));  // gated off before Stage 7
+    assert(!darkCl5ModeTransition(true, true, true, 1u, applied, outMode));    // no-op during pm sleep
+    assert(darkCl5ModeTransition(true, false, true, 1u, applied, outMode) && outMode == 2u);
+    applied = true;
+    assert(!darkCl5ModeTransition(true, false, true, 2u, applied, outMode));   // idempotent while dark
+    assert(darkCl5ModeTransition(true, false, false, 2u, applied, outMode) && outMode == 1u && !applied);
+    // Manual mode=0 (off) before dark or toggled while dark is never clobbered
+    assert(!darkCl5ModeTransition(true, false, true, 0u, applied, outMode) && !applied);
+    assert(darkCl5ModeTransition(true, false, true, 1u, applied, outMode) && outMode == 2u);
+    applied = true;
+    assert(!darkCl5ModeTransition(true, false, false, 0u, applied, outMode) && !applied);
+    // Manual mode=3 (SS3) is never downgraded
+    assert(!darkCl5ModeTransition(true, false, true, 3u, applied, outMode) && !applied);
+}
+
 int main() {
     ScmiPerfLevel opp[4] = {};
     opp[0].khz = 384000; opp[1].khz = 900000; opp[2].khz = 1200000; opp[3].khz = 3200000;
@@ -982,6 +1047,7 @@ int main() {
     testWave3BAlorLlccEncoding();
     testWave3BGen8BwDcvs();
     testWave4BBgCapPolicy();
-    std::printf("  PASS: power_host_test (TSENS-v2 + SCMI 0x13 + Thermal 7A.3 + Wave1 T1.1/T1.2 + Wave3A/3B NTC/LLCC/BW-DCVS + Wave4B AMP/BgCap + CPU Gov 7B.2 + Smooth T-4.3 + GPU DCVS/ACD/ABQ + DDR BCM 7B.4 + P3 ChgSusp ASan+UBSan 100%% OK)\n");
+    testStandby1wUfsAh8AndDarkPolicies();
+    std::printf("  PASS: power_host_test (TSENS-v2 + SCMI 0x13 + Thermal 7A.3 + Wave1 T1.1/T1.2 + Wave3A/3B NTC/LLCC/BW-DCVS + Wave4B AMP/BgCap + Standby1W AH8/DarkCL5 + CPU Gov 7B.2 + Smooth T-4.3 + GPU DCVS/ACD/ABQ + DDR BCM 7B.4 + P3 ChgSusp ASan+UBSan 100%% OK)\n");
     return 0;
 }

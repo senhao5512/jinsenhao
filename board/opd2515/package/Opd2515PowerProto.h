@@ -1835,4 +1835,61 @@ inline uint32_t bgCapStep(const BgCapConfig &cfg, BgCapState &st,
     return 0u;
 }
 
+// ============================================================================
+// 16. Connected Screen-Off Standby Helpers (UFSHCI 4.0 AH8 + Dark Pacing)
+// ============================================================================
+
+// JEDEC JESD223E (UFSHCI 4.0 Section 5.2.6) REG_AHIT (0x18):
+//   bits[12:10] = AH8ITV_SCALE (3 -> 1 ms unit), bits[9:0] = AH8ITV (0 = disable, 1..1023 ms).
+//   CAP (0x00) bit 23 = AUTOH8. Rejects all-0xFF MMIO bus faults and unclocked HCLKDIV (0xfc).
+inline bool ufsAh8ValidateAndEncode(uint32_t cap, uint32_t hclkdiv,
+                                    uint32_t reqMs, uint32_t *outReg) {
+    if (!outReg) return false;
+    if (cap == 0xffffffffu || hclkdiv == 0xffffffffu) return false;
+    if ((cap & (1u << 23)) == 0u || reqMs > 1023u) return false;
+    if (reqMs > 0u && (hclkdiv & 0xffffu) == 0u) return false;
+    *outReg = (reqMs == 0u) ? 0u : ((3u << 10) | (reqMs & 0x3ffu));
+    return true;
+}
+
+// Tighter 557 MHz ceiling during settled screen-off (`pacedOff`) while preserving
+// `screenOffCeiling()` (1200 MHz) and any stricter thermal ceiling.
+inline uint32_t darkStandbyCpuCeiling(const ScmiPerfLevel *levels, uint32_t count,
+                                      uint32_t ceiling, bool pacedOff) {
+    uint32_t tceil = screenOffCeiling(levels, count, ceiling, pacedOff);
+    if (pacedOff) {
+        const uint32_t darkCap = scmiLevelAtMostKhz(levels, count, 557000u);
+        if (darkCap < tceil) tceil = darkCap;
+    }
+    return tceil;
+}
+
+// Fast 2-tick DDR downshift cooldown for settled screen-off (`pacedOff`, ~128 ms at 64 ms tick).
+inline DdrCpuAutoConfig darkStandbyDdrConfig(const DdrCpuAutoConfig &base) {
+    DdrCpuAutoConfig cfg = base;
+    cfg.downStreakTicks = 2u;
+    return cfg;
+}
+
+// Edge-triggered PSCI C4 (1) <-> CL5 (2) transition for `pacedOff`.
+// Returns true and writes `outMode` only when a mode change should be issued.
+// Never overrides manual modes (0=WFI, 2=CL5 set while lit, 3=SS3) or active `pm sleep`.
+inline bool darkCl5ModeTransition(bool enabled, bool lpmSleeping, bool pacedOff,
+                                  uint32_t curMode, bool &applied, uint32_t &outMode) {
+    if (!enabled || lpmSleeping) return false;
+    if (pacedOff) {
+        if (!applied && curMode == 1u) {
+            outMode = 2u;
+            return true;
+        }
+    } else if (applied) {
+        applied = false;
+        if (curMode == 2u) {
+            outMode = 1u;
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace opd2515_power

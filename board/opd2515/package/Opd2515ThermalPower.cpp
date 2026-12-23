@@ -680,7 +680,7 @@ static void applyThermalProfile(uint8_t p) {
 }
 
 __attribute__((noinline))
-static void govTickDdrAuto(uint32_t busiestPerf, uint32_t busiestPrime, uint32_t sumBusyPm, bool uiActive, bool inputActive) {
+static void govTickDdrAuto(uint32_t busiestPerf, uint32_t busiestPrime, uint32_t sumBusyPm, bool uiActive, bool inputActive, bool pacedOff) {
     static constexpr DdrCpuAutoConfig kDdrCpuCfg = {};
     if (opd2515_lpm_is_sleeping()) return;
     const uint32_t swaps = __atomic_load_n(&native_legacy_swap_accepted_count, __ATOMIC_ACQUIRE);
@@ -715,9 +715,16 @@ static void govTickDdrAuto(uint32_t busiestPerf, uint32_t busiestPrime, uint32_t
     gDdr.lastUfsOps = ufsOps;
     Opd2515GpuTelemetry gt = {};
     opd2515_gpu_get_telemetry(&gt);
-    const uint32_t targetKbps = ddrAutoStepCpuOnly(kDdrCpuCfg, gDdr.autoSt,
-                                                   busiestPerf, busiestPrime, sumBusyPm, gt.busyPct,
-                                                   uiActive, ufsActive, inputActive);
+    const DdrCpuAutoConfig darkCfg = darkStandbyDdrConfig(kDdrCpuCfg);
+    const DdrCpuAutoConfig &effCfg = pacedOff ? darkCfg : kDdrCpuCfg;
+    const uint32_t targetKbps = ddrAutoStepCpuOnly(effCfg, gDdr.autoSt,
+                                                   pacedOff ? 0u : busiestPerf,
+                                                   pacedOff ? 0u : busiestPrime,
+                                                   pacedOff ? 0u : sumBusyPm,
+                                                   pacedOff ? 0u : gt.busyPct,
+                                                   pacedOff ? false : uiActive,
+                                                   ufsActive,
+                                                   pacedOff ? false : inputActive);
     if (targetKbps != 0u) {
         if (targetKbps >= kDdrCpuCfg.highKbps) {
             if (ddrVoteKbps(targetKbps, true, true) == 0) {
@@ -929,6 +936,9 @@ static void govHandleEmergencyShutdown(uint8_t reason, int32_t dieDeciC, int32_t
     psciSystemOff();
 }
 
+static volatile uint32_t gDarkCl5Enable  = 0u;
+static volatile uint32_t gDarkCl5Applied = 0u;
+
 __attribute__((noinline))
 static void govTickOnce() {
     const uint64_t nowAbs = mach_absolute_time();
@@ -1106,7 +1116,7 @@ static void govTickOnce() {
             }
             gGov.cfg[d].allowBoost = !pacedOff && (d == 1u) && turbo &&
                                      !(allCoreHot && __atomic_load_n(&gMcHotCapKhz[1], __ATOMIC_ACQUIRE) > 0u);
-            const uint32_t tceil = screenOffCeiling(gScmi.dom[d].levels, gScmi.dom[d].numLevels,
+            const uint32_t tceil = darkStandbyCpuCeiling(gScmi.dom[d].levels, gScmi.dom[d].numLevels,
                 thermOn ? gGov.tcap[d].effectiveCeiling() : gScmi.dom[d].topSustainedIdx, pacedOff);
             const uint32_t prev  = gGov.dom[d].curIdx;
             const uint32_t next  = cpuGovStep(gScmi.dom[d].levels, gScmi.dom[d].numLevels,
@@ -1124,7 +1134,26 @@ static void govTickOnce() {
     // 3b. Wave 1/4 (docs/34 T1.2 + T4.2) CPU-only decoupled DDR/LLCC bandwidth auto-scaling.
     // Decoupled from gGov.freqGovOn so `freq gov off` never silently freezes DDR at 4.8 GB/s.
     // K4.2: pass `inputActive` (real touch/HID only, never fastSwap) to hold 16.5 GB/s during active bursts.
-    govTickDdrAuto(busiest[0], busiest[1], sumBusyPm, uiActive, inputActive);
+    {
+        bool applied = (__atomic_load_n(&gDarkCl5Applied, __ATOMIC_ACQUIRE) != 0u);
+        uint32_t nextMode = 0u;
+        const bool wantSet = darkCl5ModeTransition(
+            __atomic_load_n(&gDarkCl5Enable, __ATOMIC_ACQUIRE) != 0u,
+            opd2515_lpm_is_sleeping() != 0,
+            pacedOff,
+            opd2515_psci_idle_get_mode(),
+            applied,
+            nextMode);
+        if (!applied) {
+            __atomic_store_n(&gDarkCl5Applied, 0u, __ATOMIC_RELEASE);
+        }
+        if (wantSet) {
+            if (opd2515_psci_idle_set_mode(nextMode) == 0 && nextMode == 2u) {
+                __atomic_store_n(&gDarkCl5Applied, 1u, __ATOMIC_RELEASE);
+            }
+        }
+    }
+    govTickDdrAuto(busiest[0], busiest[1], sumBusyPm, uiActive, inputActive, pacedOff);
 }
 
 static uint32_t gGovWakeEvt = 0u;
@@ -1154,8 +1183,9 @@ static void govThreadMain(void *, wait_result_t) {
         if (opd2515_lpm_is_sleeping()) {
             IOSleep(250u);
         } else {
+            const uint32_t tickMs = (opd2515_buttons_is_sleep_paced() != 0) ? 64u : 12u;
             __atomic_store_n(&gGovInShortSleep, 1u, __ATOMIC_RELEASE);
-            assert_wait_timeout(reinterpret_cast<event_t>(&gGovWakeEvt), THREAD_UNINT, 12u, NSEC_PER_MSEC);
+            assert_wait_timeout(reinterpret_cast<event_t>(&gGovWakeEvt), THREAD_UNINT, tickMs, NSEC_PER_MSEC);
             thread_block(THREAD_CONTINUE_NULL);
             __atomic_store_n(&gGovInShortSleep, 0u, __ATOMIC_RELEASE);
         }
@@ -1607,6 +1637,8 @@ enum Stage7Cmd : uint32_t {
     kCmdThermalNtc     = 35,
     kCmdThermalNtcLive = 36,
     kCmdSysId          = 37,
+    kCmdUfsAh8Status   = 38,
+    kCmdUfsAh8Set      = 39,
 };
 
 static volatile uint32_t gPendingCmd = kCmdNone;
@@ -1635,6 +1667,81 @@ static uint32_t parseU32(const char *&p) {
     return v;
 }
 
+// ============================================================================
+// 6b. UFS 4.0 Hardware Auto-Hibern8 (`ufs ah8 [status|<ms>|0]`)
+// ============================================================================
+static inline uint32_t ufsAh8Rd32(volatile uint8_t *base, uint32_t off) {
+    uint32_t v = 0u;
+    volatile uint32_t *a = reinterpret_cast<volatile uint32_t *>(base + off);
+    __asm__ volatile("ldr %w0, [%1]\n\tdsb ld" : "=r"(v) : "r"(a) : "memory");
+    return v;
+}
+
+static inline void ufsAh8Wr32(volatile uint8_t *base, uint32_t off, uint32_t v) {
+    volatile uint32_t *a = reinterpret_cast<volatile uint32_t *>(base + off);
+    __asm__ volatile("dsb st\n\tstr %w0, [%1]\n\tdsb sy" : : "r"(v), "r"(a) : "memory");
+}
+
+__attribute__((noinline))
+static void runUfsAh8(bool doSet, uint32_t reqMs) {
+    constexpr uint64_t kUfshcPhys   = 0x01d84000ULL;
+    constexpr uint32_t kUfshcSize   = 0x1000u;
+    constexpr uint32_t kRegCap      = 0x00u;
+    constexpr uint32_t kRegVer      = 0x08u;
+    constexpr uint32_t kRegAhit     = 0x18u;
+    constexpr uint32_t kRegIs       = 0x20u;
+    constexpr uint32_t kRegIe       = 0x24u;
+    constexpr uint32_t kRegHcs      = 0x30u;
+    constexpr uint32_t kRegDbr      = 0x58u;
+    constexpr uint32_t kRegSys1Clk  = 0xc0u;
+    constexpr uint32_t kRegHclkDiv  = 0xfcu;
+    IODeviceMemory *mem = IODeviceMemory::withRange(kUfshcPhys, kUfshcSize);
+    if (!mem) { sm8845_usbcon_printf("\r\n[ufs-ah8] IODeviceMemory failed\r\n"); return; }
+    IOOptionBits opts = static_cast<IOOptionBits>(kIOMapAnywhere | kIOMapInhibitCache);
+    if (!doSet) opts |= static_cast<IOOptionBits>(kIOMapReadOnly);
+    IOMemoryMap *map = mem->map(opts);
+    mem->release();
+    if (!map || !map->getVirtualAddress()) {
+        if (map) map->release();
+        sm8845_usbcon_printf("\r\n[ufs-ah8] map failed\r\n");
+        return;
+    }
+    volatile uint8_t *hc = reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress());
+    const uint32_t cap     = ufsAh8Rd32(hc, kRegCap);
+    const uint32_t ver     = ufsAh8Rd32(hc, kRegVer);
+    const uint32_t ahit0   = ufsAh8Rd32(hc, kRegAhit);
+    const uint32_t is0     = ufsAh8Rd32(hc, kRegIs);
+    const uint32_t ie0     = ufsAh8Rd32(hc, kRegIe);
+    const uint32_t hcs0    = ufsAh8Rd32(hc, kRegHcs);
+    const uint32_t dbr0    = ufsAh8Rd32(hc, kRegDbr);
+    const uint32_t sys1clk = ufsAh8Rd32(hc, kRegSys1Clk);
+    const uint32_t hclkdiv = ufsAh8Rd32(hc, kRegHclkDiv);
+    const bool hasAutoh8   = (cap != 0xffffffffu) && ((cap & (1u << 23)) != 0u);
+    if (doSet) {
+        uint32_t wrVal = 0u;
+        if (!ufsAh8ValidateAndEncode(cap, hclkdiv, reqMs, &wrVal)) {
+            sm8845_usbcon_printf("\r\n[ufs-ah8] REFUSED cap=0x%08x autoh8=%u hclkdiv=0x%08x req_ms=%u\r\n",
+                                 cap, hasAutoh8 ? 1u : 0u, hclkdiv, reqMs);
+            map->release();
+            return;
+        }
+        ufsAh8Wr32(hc, kRegAhit, wrVal);
+        const uint32_t ahit1 = ufsAh8Rd32(hc, kRegAhit);
+        const uint32_t is1   = ufsAh8Rd32(hc, kRegIs);
+        const uint32_t hcs1  = ufsAh8Rd32(hc, kRegHcs);
+        sm8845_usbcon_printf(
+            "\r\n[ufs-ah8] SET ms=%u: AHIT=0x%04x->0x%04x(scale=%u,itv=%u) IS=0x%04x(uhes=%u,uhxs=%u) HCS=0x%03x HCLKDIV=0x%x SYS1CLK=0x%x\r\n",
+            reqMs, ahit0, ahit1, (ahit1 >> 10) & 7u, ahit1 & 0x3ffu,
+            is1, (is1 >> 6) & 1u, (is1 >> 5) & 1u, hcs1, hclkdiv, sys1clk);
+    } else {
+        sm8845_usbcon_printf(
+            "\r\n[ufs-ah8] CAP=0x%08x(autoh8=%u) VER=0x%x AHIT=0x%04x(scale=%u,itv=%u) IS=0x%04x(uhes=%u,uhxs=%u) IE=0x%x HCS=0x%03x DBR=0x%x HCLKDIV=0x%x SYS1CLK=0x%x\r\n",
+            cap, hasAutoh8 ? 1u : 0u, ver, ahit0, (ahit0 >> 10) & 7u, ahit0 & 0x3ffu,
+            is0, (is0 >> 6) & 1u, (is0 >> 5) & 1u, ie0, hcs0, dbr0, hclkdiv, sys1clk);
+    }
+    map->release();
+}
+
 static void stage7Worker(void *, wait_result_t) {
     const uint32_t cmd = __atomic_exchange_n(&gPendingCmd, kCmdNone, __ATOMIC_ACQ_REL);
     const uint32_t a0  = gCmdArg0;
@@ -1644,6 +1751,8 @@ static void stage7Worker(void *, wait_result_t) {
     case kCmdThermalAll:     dumpThermal(true); break;
     case kCmdThermalNtc:     opd2515_spmi_dump_thermal_ntc_ro(); break;
     case kCmdThermalNtcLive: opd2515_spmi_dump_thermal_ntc_live(); break;
+    case kCmdUfsAh8Status:   runUfsAh8(false, 0u); break;
+    case kCmdUfsAh8Set:      runUfsAh8(true, a0); break;
     case kCmdThermalGovOn:
         __atomic_store_n(&gGov.thermGovOn, 1u, __ATOMIC_RELEASE);
         (void)ensureGovThreadStarted();
@@ -1937,6 +2046,15 @@ static int parseStage7Cmd(const char *line) {
     }
     if (strcmp(line, "ufs bench") == 0) {
         dispatchStage7(kCmdUfsBench);
+        return 1;
+    }
+    if (strcmp(line, "ufs ah8") == 0 || strcmp(line, "ufs ah8 status") == 0) {
+        dispatchStage7(kCmdUfsAh8Status);
+        return 1;
+    }
+    if (strncmp(line, "ufs ah8 ", 8) == 0) {
+        const char *p = line + 8;
+        dispatchStage7(kCmdUfsAh8Set, parseU32(p));
         return 1;
     }
     if (strcmp(line, "isa") == 0 || strcmp(line, "isa status") == 0) {
@@ -2346,7 +2464,9 @@ static void stage7AutoEnableThread(void *, wait_result_t) {
     opd2515_gpu_set_dcvs(1);
     if (lvl >= 2u) {
         opd2515_gpu_set_ifpc(1);
-        (void)opd2515_psci_idle_set_mode(1u); // C4 core retention
+        (void)opd2515_psci_idle_set_mode(1u); // C4 core retention (lit); auto-CL5 in pacedOff
+        __atomic_store_n(&gDarkCl5Enable, 1u, __ATOMIC_RELEASE);
+        runUfsAh8(true, 10u); // Verified UFS 4.0 HW Auto-Hibern8 (10 ms)
         // Wave 1 T1.2 + Wave 2 T2.1: enable CPU-only decoupled DDR auto + ACV BIT(2) perfmode
         if (ddrEnsureProbed()) {
             __atomic_store_n(&gDdr.acvAutoMask, DdrCpuAutoConfig{}.acvPerfMask, __ATOMIC_RELEASE);
