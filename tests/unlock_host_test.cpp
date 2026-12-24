@@ -827,6 +827,14 @@ static void testAudioSpinGuard() {
               "external SIGCONT detected via CPU advance");
     }
 
+    // 8b. AuthDB enable gate: requires enrolled PIN/pattern unless password-only touch keyboard mode is requested
+    {
+        CHECK(!opd_unlock::shouldAllowEnableAuthDb(false, false), "disallow enableAuthDb without vault secret or password-only flag");
+        CHECK(opd_unlock::shouldAllowEnableAuthDb(true, false), "allow enableAuthDb when PIN/pattern is enrolled");
+        CHECK(opd_unlock::shouldAllowEnableAuthDb(false, true), "allow enableAuthDb in password-only touch keyboard mode");
+        CHECK(opd_unlock::shouldAllowEnableAuthDb(true, true), "allow enableAuthDb when both secret and flag are true");
+    }
+
     // 9. Daemon startup self-heal & shutdown cleanup
     {
         AudioSpinGuard g;

@@ -1300,4 +1300,10 @@ inline bool parseDisplayStateJson(const std::string &json, DisplayAlignState &ou
     return true;
 }
 
+// Allow enabling OPDUnlock AuthDB either when a PIN/pattern vault slot is enrolled,
+// or explicitly in password-only touch keyboard mode (zero PIN/pattern required).
+inline bool shouldAllowEnableAuthDb(bool hasVaultSecret, bool allowPasswordOnly) {
+    return hasVaultSecret || allowPasswordOnly;
+}
+
 } // namespace opd_unlock
