@@ -647,4 +647,196 @@ inline uint32_t buildGoodixSpiPlan(
     return n;
 }
 
+// -----------------------------------------------------------------------------
+// Low-power Tap-to-Wake (10 Hz 2x-decimated integer fast scan) &
+// Lockscreen Idle Auto-Screen-Off state machine (zero kernel deps -> Gate C)
+// -----------------------------------------------------------------------------
+constexpr uint64_t kTapWakeArmDelayNs      = 600000000ULL; // 600 ms post-sleep debounce
+constexpr uint32_t kTapWakeCalmFramesNeed  = 2u;           // consecutive untouched frames before arming
+constexpr uint32_t kTapWakeMinHitCells     = 2u;           // filter single-taxel noise spikes
+constexpr uint32_t kTapWakeMaxHitCells     = 45u;          // reject full-palm / pocket pressure
+constexpr uint32_t kLockIdleDefaultSec     = 5u;           // default auto-off window when tap-wake enabled
+constexpr uint32_t kLockIdleMaxSec         = 300u;
+
+struct TapWakeState {
+    bool     armed;
+    bool     swallowUntilLift;
+    uint32_t calmFrames;
+    uint64_t sleepEnteredNs;
+};
+
+inline void tapWakeReset(TapWakeState &st) {
+    st.armed            = false;
+    st.swallowUntilLift = false;
+    st.calmFrames       = 0u;
+    st.sleepEnteredNs   = 0ULL;
+}
+
+inline void tapWakeOnEnterSleep(TapWakeState &st, uint64_t nowNs) {
+    st.armed            = false;
+    st.swallowUntilLift = false;
+    st.calmFrames       = 0u;
+    st.sleepEnteredNs   = nowNs;
+}
+
+inline void tapWakeOnExitSleep(TapWakeState &st) {
+    st.armed      = false;
+    st.calmFrames = 0u;
+}
+
+// 2x-decimated integer fast scan over raw little-endian uint16 capacitance matrix.
+// Subtracts whole-panel mean delta to cancel OLED-off common-mode baseline shift
+// without running median-sort CMR or full watershed HBP segmentation.
+inline uint32_t tapWakeFastScanHits(
+    const uint8_t *matBytes,
+    const int32_t *baseFp,
+    uint32_t numTaxels,
+    int32_t signHint,
+    int32_t baseThresh
+) {
+    if (!matBytes || !baseFp || numTaxels < 2u || baseThresh <= 0) return 0u;
+    const uint32_t sampled = (numTaxels + 1u) / 2u;
+    int64_t sumD = 0;
+    for (uint32_t i = 0u; i < numTaxels; i += 2u) {
+        const uint32_t raw = static_cast<uint32_t>(matBytes[i * 2u]) |
+                             (static_cast<uint32_t>(matBytes[i * 2u + 1u]) << 8);
+        sumD += static_cast<int64_t>(static_cast<int32_t>(raw) - (baseFp[i] >> 4));
+    }
+    const int32_t meanD  = static_cast<int32_t>(sumD / static_cast<int64_t>(sampled));
+    const int32_t wakeTh = (baseThresh * 5) / 4; // 1.25x threshold against idle noise
+    uint32_t hits = 0u;
+    for (uint32_t i = 0u; i < numTaxels; i += 2u) {
+        const uint32_t raw = static_cast<uint32_t>(matBytes[i * 2u]) |
+                             (static_cast<uint32_t>(matBytes[i * 2u + 1u]) << 8);
+        const int32_t d = static_cast<int32_t>(raw) - (baseFp[i] >> 4) - meanD;
+        int32_t v;
+        if (signHint > 0)      v = d;
+        else if (signHint < 0) v = -d;
+        else                   v = (d < 0) ? -d : d;
+        if (v >= wakeTh) ++hits;
+    }
+    return hits;
+}
+
+// Advances tap-to-wake state while screen is off. Returns true on the single edge
+// that should request panel wake (and arms swallowUntilLift so the wake tap never
+// leaks through as an accidental PIN key press on the lockscreen).
+inline bool tapWakeStepSleep(TapWakeState &st, uint32_t hitCells, uint64_t nowNs) {
+    const uint64_t sleptNs = (nowNs > st.sleepEnteredNs) ? (nowNs - st.sleepEnteredNs) : 0ULL;
+    if (!st.armed) {
+        if (sleptNs >= kTapWakeArmDelayNs && hitCells == 0u) {
+            if (++st.calmFrames >= kTapWakeCalmFramesNeed) {
+                st.armed = true;
+            }
+        } else {
+            st.calmFrames = 0u;
+        }
+        return false;
+    }
+    if (hitCells >= kTapWakeMinHitCells && hitCells <= kTapWakeMaxHitCells) {
+        st.armed            = false;
+        st.swallowUntilLift = true;
+        return true;
+    }
+    return false;
+}
+
+// While awake, returns true if the current frame must be swallowed because the
+// wake finger has not yet lifted.
+inline bool tapWakeFilterAwakeFrame(TapWakeState &st, uint32_t validContacts) {
+    if (!st.swallowUntilLift) return false;
+    if (validContacts == 0u) {
+        st.swallowUntilLift = false;
+    }
+    return true;
+}
+
+struct LockIdleState {
+    bool     lockScreenActive;
+    bool     screenOff;
+    uint32_t idleTimeoutSec; // 0 = disabled, 1..300 = auto-off after N idle seconds on lockscreen
+    uint64_t idleSinceNs;    // 0 = timer inactive
+};
+
+inline void lockIdleInit(LockIdleState &st) {
+    st.lockScreenActive = false;
+    st.screenOff        = false;
+    st.idleTimeoutSec   = 0u;
+    st.idleSinceNs      = 0ULL;
+}
+
+inline uint32_t clampLockIdleSec(int32_t sec) {
+    if (sec <= 0) return 0u;
+    const uint32_t u = static_cast<uint32_t>(sec);
+    return (u > kLockIdleMaxSec) ? kLockIdleMaxSec : u;
+}
+
+inline void lockIdleSetTimeoutSec(LockIdleState &st, uint32_t sec, uint64_t nowNs) {
+    st.idleTimeoutSec = clampLockIdleSec(static_cast<int32_t>(sec));
+    if (st.idleTimeoutSec == 0u) {
+        st.idleSinceNs = 0ULL;
+    } else if (st.lockScreenActive && !st.screenOff) {
+        st.idleSinceNs = nowNs;
+    }
+}
+
+inline void lockIdleSetDefaultTimeoutSec(LockIdleState &st, uint32_t sec) {
+    if (st.idleTimeoutSec == 0u) {
+        st.idleTimeoutSec = clampLockIdleSec(static_cast<int32_t>(sec));
+    }
+}
+
+inline void lockIdleSetLockState(LockIdleState &st, bool locked, uint64_t nowNs) {
+    st.lockScreenActive = locked;
+    if (!locked) {
+        st.idleSinceNs = 0ULL;
+    } else if (!st.screenOff && st.idleTimeoutSec > 0u) {
+        st.idleSinceNs = nowNs;
+    }
+}
+
+inline void lockIdleOnScreenOff(LockIdleState &st) {
+    st.screenOff   = true;
+    st.idleSinceNs = 0ULL;
+}
+
+inline void lockIdleOnScreenOn(LockIdleState &st, bool fromTouchWake, uint64_t nowNs) {
+    st.screenOff = false;
+    if (st.idleTimeoutSec > 0u && (st.lockScreenActive || fromTouchWake)) {
+        st.idleSinceNs = nowNs;
+    } else {
+        st.idleSinceNs = 0ULL;
+    }
+}
+
+inline void lockIdleOnUserActivity(LockIdleState &st, uint64_t nowNs) {
+    if (st.lockScreenActive) {
+        if (!st.screenOff && st.idleTimeoutSec > 0u) {
+            st.idleSinceNs = nowNs;
+        }
+    } else if (st.idleSinceNs != 0ULL) {
+        // Fallback when woken without OPDUnlock lock-state tracking: any user input cancels countdown.
+        st.idleSinceNs = 0ULL;
+    }
+}
+
+inline bool lockIdleCheckTimeout(LockIdleState &st, uint64_t nowNs) {
+    if (st.idleSinceNs == 0ULL || st.idleTimeoutSec == 0u) {
+        st.idleSinceNs = 0ULL;
+        return false;
+    }
+    if (st.screenOff) {
+        st.idleSinceNs = 0ULL;
+        return false;
+    }
+    if (nowNs <= st.idleSinceNs) return false;
+    const uint64_t elapsedNs = nowNs - st.idleSinceNs;
+    const uint64_t limitNs   = static_cast<uint64_t>(st.idleTimeoutSec) * 1000000000ULL;
+    if (elapsedNs >= limitNs) {
+        st.idleSinceNs = 0ULL;
+        return true;
+    }
+    return false;
+}
+
 } // namespace opd2515_touch

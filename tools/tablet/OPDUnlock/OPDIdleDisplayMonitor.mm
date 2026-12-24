@@ -12,6 +12,7 @@
 #include <mutex>
 #include <notify.h>
 #include <os/log.h>
+#include <sys/sysctl.h>
 
 #include "OPDIdleDisplayMonitor.h"
 #include "OPDIdleDisplayStatus.h"
@@ -221,6 +222,9 @@ void report(const char *reason, const Sample &s) {
                  reason, s.hw.mode(), s.hw.epoch, static_cast<int>(s.session));
 }
 
+std::mutex gKernelLockStateMutex;
+int32_t gLastKernelLockState = -1;
+
 // Serialize settings changes with poll() so it never acts on an uncommitted
 // enable. Status readers only wait for the short file/sysctl transaction.
 dispatch_queue_t gQueue;
@@ -301,6 +305,11 @@ struct Monitor {
                 s.clear = readAssertions(job);
             }
             s.session = readConsole(pending ? owner : Owner{}, current);
+            if (s.session == Session::Locked) {
+                notifyKernelLockState(1);
+            } else if (s.session == Session::Desktop) {
+                notifyKernelLockState(0);
+            }
             if (pending) {
                 Identity ui = claimant();
                 s.uiClaimed = ui.birth != 0;
@@ -412,7 +421,7 @@ const char *setIdleDisplayMode(int mode) {
 // create an intent, acknowledge a lock, or request a hardware operation.
 std::string claimIdleLock(uid_t uid, pid_t pid, uint32_t audit, const std::string &path) {
     using namespace opd_idle;
-    constexpr char denied[] = "{\"ok\":false}";
+    constexpr char denied[] = "{"ok":false}";
     if (!uid || !audit || path != kUI) return denied;
     Identity ui = process(pid, uid, kUI);
     std::lock_guard<std::mutex> guard(gIntentLock);
@@ -420,8 +429,17 @@ std::string claimIdleLock(uid_t uid, pid_t pid, uint32_t audit, const std::strin
     if (!ui.birth || uid != gIntent.owner.uid || audit != gIntent.owner.audit ||
         gIntent.claimant.pid || !r.seq || uptimeMs() - r.seq >= kIntentMs) return denied;
     gIntent.claimant = ui;
-    return "{\"ok\":true,\"audit\":" + std::to_string(audit) +
-           ",\"epoch\":" + std::to_string(r.epoch) + ",\"seq\":" + std::to_string(r.seq) +
-           ",\"activity\":" + std::to_string(r.activity) + ",\"modeToken\":" +
+    return "{"ok":true,"audit":" + std::to_string(audit) +
+           ","epoch":" + std::to_string(r.epoch) + ","seq":" + std::to_string(r.seq) +
+           ","activity":" + std::to_string(r.activity) + ","modeToken":" +
            std::to_string(r.modeToken) + "}";
+}
+
+void notifyKernelLockState(int32_t locked, bool force) {
+    std::lock_guard<std::mutex> guard(gKernelLockStateMutex);
+    int32_t val = locked ? 1 : 0;
+    if (!force && gLastKernelLockState == val) return;
+    if (sysctlbyname("kern.opd2515_lock_state", nullptr, nullptr, &val, sizeof(val)) == 0) {
+        gLastKernelLockState = val;
+    }
 }

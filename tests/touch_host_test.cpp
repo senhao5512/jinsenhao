@@ -8,6 +8,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <vector>
 
 using namespace opd2515_touch;
 
@@ -1364,6 +1365,122 @@ static void testGoodixHbpHeaderResetAndSpiPlan() {
     }
 }
 
+static void testLowPowerTapWakeAndLockIdleAutoOff() {
+    // 20a. Fast-scan common-mode offset cancellation, noise/palm filtering, and single-finger tap detection
+    constexpr uint32_t kN = 1536u;
+    std::vector<int32_t> baseFp(kN, 1000 << 4);
+    std::vector<uint8_t> mat(kN * 2u, 0u);
+    auto fillMatrix = [&](int32_t commonOffset, uint32_t hotCells, int32_t hotDelta) {
+        for (uint32_t i = 0u; i < kN; ++i) {
+            int32_t val = 1000 + commonOffset;
+            if ((i & 1u) == 0u && (i / 2u) < hotCells) {
+                val += hotDelta;
+            }
+            mat[i * 2u]      = static_cast<uint8_t>(val & 0xff);
+            mat[i * 2u + 1u] = static_cast<uint8_t>((val >> 8) & 0xff);
+        }
+    };
+
+    // Pure OLED-off common-mode shift (+320 counts across entire panel) must yield 0 hits
+    fillMatrix(+320, 0u, 0);
+    assert(tapWakeFastScanHits(mat.data(), baseFp.data(), kN, -1, 80) == 0u);
+
+    // Single-taxel noise spike (1 cell) must be rejected; full-palm/pocket (>45 cells) rejected
+    TapWakeState tw = {};
+    tapWakeReset(tw);
+    tapWakeOnEnterSleep(tw, 1000000000ULL);
+    // Before 600 ms arm delay, even calm frames must NOT arm
+    assert(!tapWakeStepSleep(tw, 0u, 1400000000ULL));
+    assert(!tw.armed);
+    // After 600 ms, require 2 consecutive calm frames
+    assert(!tapWakeStepSleep(tw, 0u, 1700000000ULL));
+    assert(!tw.armed);
+    assert(!tapWakeStepSleep(tw, 0u, 1800000000ULL));
+    assert(tw.armed);
+
+    fillMatrix(+150, 1u, -200); // single noise spike
+    uint32_t h1 = tapWakeFastScanHits(mat.data(), baseFp.data(), kN, -1, 80);
+    assert(h1 == 1u);
+    assert(!tapWakeStepSleep(tw, h1, 1900000000ULL));
+    assert(tw.armed);
+
+    fillMatrix(+150, 60u, -200); // full palm / pocket pressure
+    uint32_t hPalm = tapWakeFastScanHits(mat.data(), baseFp.data(), kN, -1, 80);
+    assert(hPalm == 60u);
+    assert(!tapWakeStepSleep(tw, hPalm, 2000000000ULL));
+    assert(tw.armed);
+
+    // Real fingertip (6 sampled cells) wakes once and arms swallowUntilLift
+    fillMatrix(+150, 6u, -220);
+    uint32_t hTap = tapWakeFastScanHits(mat.data(), baseFp.data(), kN, -1, 80);
+    assert(hTap == 6u);
+    assert(tapWakeStepSleep(tw, hTap, 2100000000ULL));
+    assert(!tw.armed && tw.swallowUntilLift);
+
+    // Awake swallow filter suppresses the wake finger until lift (validContacts == 0)
+    tapWakeOnExitSleep(tw);
+    assert(tapWakeFilterAwakeFrame(tw, 1u));
+    assert(tw.swallowUntilLift);
+    assert(tapWakeFilterAwakeFrame(tw, 0u));
+    assert(!tw.swallowUntilLift);
+    assert(!tapWakeFilterAwakeFrame(tw, 1u)); // next touch passes through normally
+
+    // 20b. Lockscreen idle auto-screen-off: strictly honors idleTimeoutSec == 0 (OFF),
+    // refreshes on every touch while locked when enabled, and clears permanently on unlock
+    LockIdleState li = {};
+    lockIdleInit(li);
+    assert(li.idleTimeoutSec == 0u); // default OFF
+    assert(clampLockIdleSec(-5) == 0u && clampLockIdleSec(5) == 5u && clampLockIdleSec(999) == kLockIdleMaxSec);
+
+    // Explicitly OFF (idleTimeoutSec == 0) MUST NOT arm or force-sleep even on tap-to-wake!
+    lockIdleSetLockState(li, true, 5000000000ULL);
+    lockIdleOnScreenOff(li);
+    lockIdleOnScreenOn(li, /*fromTouchWake=*/true, 6000000000ULL);
+    assert(li.idleSinceNs == 0ULL);
+    assert(!lockIdleCheckTimeout(li, 12000000000ULL));
+    assert(!lockIdleCheckTimeout(li, 60000000000ULL));
+
+    // Default helper only fills 0 -> default and never clobbers an explicit non-zero value
+    lockIdleSetDefaultTimeoutSec(li, kLockIdleDefaultSec);
+    assert(li.idleTimeoutSec == kLockIdleDefaultSec);
+    lockIdleSetTimeoutSec(li, 15u, 7000000000ULL);
+    lockIdleSetDefaultTimeoutSec(li, kLockIdleDefaultSec);
+    assert(li.idleTimeoutSec == 15u);
+
+    // Enable 5 s lockscreen auto-off
+    lockIdleSetTimeoutSec(li, 5u, 9000000000ULL);
+    lockIdleSetLockState(li, true, 10000000000ULL);
+    lockIdleOnScreenOff(li);
+    lockIdleOnScreenOn(li, /*fromTouchWake=*/true, 11000000000ULL);
+
+    // 4.9 s idle: still awake
+    assert(!lockIdleCheckTimeout(li, 15900000000ULL));
+    // Touch at 4.9 s refreshes countdown to 15.9 s + 5 s = 20.9 s
+    lockIdleOnUserActivity(li, 15900000000ULL);
+    assert(!lockIdleCheckTimeout(li, 20800000000ULL));
+    // Reaching 5.0 s after last touch on lockscreen triggers auto-off
+    assert(lockIdleCheckTimeout(li, 20900000000ULL));
+
+    // Setting timeout back to 0 immediately cancels an active countdown
+    lockIdleOnScreenOff(li);
+    lockIdleOnScreenOn(li, /*fromTouchWake=*/true, 22000000000ULL);
+    assert(li.idleSinceNs != 0ULL);
+    lockIdleSetTimeoutSec(li, 0u, 23000000000ULL);
+    assert(li.idleSinceNs == 0ULL);
+    assert(!lockIdleCheckTimeout(li, 35000000000ULL));
+
+    // Unlock to desktop clears countdown permanently (never auto-offs desktop)
+    lockIdleSetTimeoutSec(li, 5u, 29000000000ULL);
+    lockIdleOnScreenOff(li);
+    lockIdleOnScreenOn(li, /*fromTouchWake=*/true, 30000000000ULL);
+    lockIdleSetLockState(li, false, 32000000000ULL);
+    assert(li.idleSinceNs == 0ULL);
+    assert(!lockIdleCheckTimeout(li, 90000000000ULL));
+    // Desktop touch does not re-arm timer
+    lockIdleOnUserActivity(li, 91000000000ULL);
+    assert(!lockIdleCheckTimeout(li, 200000000000ULL));
+}
+
 int main() {
     testSingleTapPreservesLiftCoordinatesAndConfidence();
     testMultiTouchSlotPinningNoSwapOrStuckFinger();
@@ -1384,6 +1501,7 @@ int main() {
     testTrackpadPostUnlockHoverStabilizerAndThreeFingerDragJitter();
     testFourWayTouchAndTrackpadGestureTrajectories();
     testGoodixHbpHeaderResetAndSpiPlan();
-    printf("PASS: touch_host_test (19/19 suites: T0-T4 + 1-Euro + palm + 0.998^ms + 4-way iPadOS + trackpad stabilizer + 4-way trajectories + GT9966 HBP header/reset/SPI plan 100%% GREEN)\n");
+    testLowPowerTapWakeAndLockIdleAutoOff();
+    printf("PASS: touch_host_test (20/20 suites: T0-T4 + 1-Euro + palm + 0.998^ms + 4-way iPadOS + trackpad stabilizer + 4-way trajectories + GT9966 HBP header/reset/SPI plan + tap-wake/lock-idle 100%% GREEN)\n");
     return 0;
 }

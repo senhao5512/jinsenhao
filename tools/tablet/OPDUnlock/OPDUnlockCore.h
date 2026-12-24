@@ -1142,13 +1142,19 @@ inline bool shouldAllowColdBootAutoLogin(bool bootArgEnabled,
 // Policy: lockscreen ALWAYS strictly follows the last desktop orientation
 // (and HiDPI effective scale) from before shutdown or lock.
 struct DisplayAlignState {
-    uint32_t rotationDeg       = 0u;     // Canonical: 0, 90, 180, 270
-    uint32_t scaleMilli        = 2500u;  // Effective HiDPI scale * 1000 (e.g. 2000=2.0x, 2500=2.5x, 2625=2.625x; 0=unspecified)
-    bool     autoRotateEnable  = true;
-    bool     rotationLocked    = false;
-    bool     dynamicVolumeKeys = true;
-    bool     hasSaved          = false;  // True once desktop has persisted at least one snapshot
+    uint32_t rotationDeg        = 0u;     // Canonical: 0, 90, 180, 270
+    uint32_t scaleMilli         = 2500u;  // Effective HiDPI scale * 1000 (e.g. 2000=2.0x, 2500=2.5x, 2625=2.625x; 0=unspecified)
+    bool     autoRotateEnable   = true;
+    bool     rotationLocked     = false;
+    bool     dynamicVolumeKeys  = true;
+    bool     tapToWakeEnable    = false;  // Opt-in 10 Hz low-power tap-to-wake (default OFF)
+    uint32_t lockIdleAutoOffSec = 0u;     // Lockscreen idle auto-screen-off seconds (0=off, 1..300)
+    bool     hasSaved           = false;  // True once desktop has persisted at least one snapshot
 };
+
+inline uint32_t clampLockIdleAutoOffSec(uint32_t sec) {
+    return (sec > 300u) ? 300u : sec;
+}
 
 inline uint32_t normalizeDisplayRotationDeg(int deg) {
     int m = deg % 360;
@@ -1265,7 +1271,10 @@ inline bool displayAlignStatesEqual(const DisplayAlignState &a, const DisplayAli
            clampDisplayScaleMilli(a.scaleMilli) == clampDisplayScaleMilli(b.scaleMilli) &&
            a.autoRotateEnable == b.autoRotateEnable &&
            a.rotationLocked == b.rotationLocked &&
-           a.dynamicVolumeKeys == b.dynamicVolumeKeys;
+           a.dynamicVolumeKeys == b.dynamicVolumeKeys &&
+           a.tapToWakeEnable == b.tapToWakeEnable &&
+           clampLockIdleAutoOffSec(a.lockIdleAutoOffSec) ==
+               clampLockIdleAutoOffSec(b.lockIdleAutoOffSec);
 }
 
 inline std::string serializeDisplayStateJson(const DisplayAlignState &st) {
@@ -1275,7 +1284,9 @@ inline std::string serializeDisplayStateJson(const DisplayAlignState &st) {
     out += "  \"scaleMilli\": " + std::to_string(clampDisplayScaleMilli(st.scaleMilli)) + ",\n";
     out += "  \"autoRotateEnable\": " + std::string(st.autoRotateEnable ? "true" : "false") + ",\n";
     out += "  \"rotationLocked\": " + std::string(st.rotationLocked ? "true" : "false") + ",\n";
-    out += "  \"dynamicVolumeKeys\": " + std::string(st.dynamicVolumeKeys ? "true" : "false") + "\n";
+    out += "  \"dynamicVolumeKeys\": " + std::string(st.dynamicVolumeKeys ? "true" : "false") + ",\n";
+    out += "  \"tapToWakeEnable\": " + std::string(st.tapToWakeEnable ? "true" : "false") + ",\n";
+    out += "  \"lockIdleAutoOffSec\": " + std::to_string(clampLockIdleAutoOffSec(st.lockIdleAutoOffSec)) + "\n";
     out += "}\n";
     return out;
 }
@@ -1286,17 +1297,23 @@ inline bool parseDisplayStateJson(const std::string &json, DisplayAlignState &ou
     if (!json_detail::findJsonU64(json, "rotationDeg", rot)) return false;
     uint64_t sc = 2500u;
     (void)json_detail::findJsonU64(json, "scaleMilli", sc);
-    bool autoRot = true, locked = false, dynVol = true;
+    bool autoRot = true, locked = false, dynVol = true, tapWake = false;
+    uint64_t lockIdleSec = 0u;
     (void)json_detail::findJsonBool(json, "autoRotateEnable", autoRot);
     (void)json_detail::findJsonBool(json, "rotationLocked", locked);
     (void)json_detail::findJsonBool(json, "dynamicVolumeKeys", dynVol);
+    (void)json_detail::findJsonBool(json, "tapToWakeEnable", tapWake);
+    (void)json_detail::findJsonU64(json, "lockIdleAutoOffSec", lockIdleSec);
 
-    out.rotationDeg       = normalizeDisplayRotationDeg(static_cast<int>(rot));
-    out.scaleMilli        = clampDisplayScaleMilli(static_cast<uint32_t>(sc));
-    out.autoRotateEnable  = autoRot;
-    out.rotationLocked    = locked;
-    out.dynamicVolumeKeys = dynVol;
-    out.hasSaved          = true;
+    out.rotationDeg        = normalizeDisplayRotationDeg(static_cast<int>(rot));
+    out.scaleMilli         = clampDisplayScaleMilli(static_cast<uint32_t>(sc));
+    out.autoRotateEnable   = autoRot;
+    out.rotationLocked     = locked;
+    out.dynamicVolumeKeys  = dynVol;
+    out.tapToWakeEnable    = tapWake;
+    out.lockIdleAutoOffSec = clampLockIdleAutoOffSec(
+        (lockIdleSec > 300ULL) ? 300u : static_cast<uint32_t>(lockIdleSec));
+    out.hasSaved           = true;
     return true;
 }
 

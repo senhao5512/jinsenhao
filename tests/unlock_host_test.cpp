@@ -558,13 +558,41 @@ static void testDisplayOrientationAlignment() {
           "autoRotate=false desktop must reconcile 0deg -> 180deg after reboot");
 
     // 5. JSON persistence round-trip & malformed input resilience
+    CHECK(clampLockIdleAutoOffSec(0u) == 0u, "lockIdle 0 stays off");
+    CHECK(clampLockIdleAutoOffSec(5u) == 5u, "lockIdle 5s preserved");
+    CHECK(clampLockIdleAutoOffSec(300u) == 300u, "lockIdle 300s max preserved");
+    CHECK(clampLockIdleAutoOffSec(999u) == 300u, "lockIdle >300s clamped");
+
+    saved.tapToWakeEnable = true;
+    saved.lockIdleAutoOffSec = 5u;
     std::string js = serializeDisplayStateJson(saved);
     DisplayAlignState parsed;
     CHECK(parseDisplayStateJson(js, parsed), "parse serialized display_state.json");
     CHECK(displayAlignStatesEqual(saved, parsed), "display_state round-trip exact match");
     CHECK(parsed.hasSaved && parsed.rotationDeg == 180u && parsed.scaleMilli == 2500u &&
-          !parsed.autoRotateEnable && !parsed.rotationLocked && parsed.dynamicVolumeKeys,
-          "all display_state fields preserved");
+          !parsed.autoRotateEnable && !parsed.rotationLocked && parsed.dynamicVolumeKeys &&
+          parsed.tapToWakeEnable && parsed.lockIdleAutoOffSec == 5u,
+          "all display_state fields (including wake prefs) preserved");
+
+    // Backward compatibility: legacy display_state.json without wake fields defaults cleanly to OFF/0
+    DisplayAlignState legacy;
+    CHECK(parseDisplayStateJson(
+              "{\"version\":1,\"rotationDeg\":90,\"scaleMilli\":2500,\"autoRotateEnable\":true,"
+              "\"rotationLocked\":false,\"dynamicVolumeKeys\":true}",
+              legacy),
+          "legacy display_state.json without wake fields parses cleanly");
+    CHECK(!legacy.tapToWakeEnable && legacy.lockIdleAutoOffSec == 0u,
+          "legacy display_state.json defaults tapToWakeEnable=false and lockIdleAutoOffSec=0");
+
+    // Oversized lockIdleAutoOffSec in JSON clamps safely without 32-bit wrap-around
+    DisplayAlignState clamped;
+    CHECK(parseDisplayStateJson(
+              "{\"version\":1,\"rotationDeg\":0,\"tapToWakeEnable\":true,"
+              "\"lockIdleAutoOffSec\":4294967296}",
+              clamped),
+          "oversized lockIdleAutoOffSec parses without overflow");
+    CHECK(clamped.tapToWakeEnable && clamped.lockIdleAutoOffSec == 300u,
+          "oversized lockIdleAutoOffSec clamps to 300s instead of wrapping to 0");
 
     DisplayAlignState bad;
     CHECK(!parseDisplayStateJson("", bad) && !bad.hasSaved, "empty display json rejected");

@@ -224,6 +224,8 @@ final class OPDUnlockSettingsStore: ObservableObject {
     @Published var defaultMode: String = "pin"     // "pin" | "pattern"
     @Published var handedness: String = "center"   // "left" | "center" | "right"
     @Published var hidePattern: Bool = false
+    @Published var tapToWakeEnable: Bool = false
+    @Published var lockIdleAutoOffSec: Int = 0
     @Published var failCount: Int = 0
     @Published var cooldownRemaining: Int = 0
     @Published var forceNativePassword: Bool = false
@@ -255,6 +257,8 @@ final class OPDUnlockSettingsStore: ObservableObject {
         defaultMode = (resp["defaultMode"] as? String) ?? "pin"
         handedness = (resp["handedness"] as? String) ?? "center"
         hidePattern = (resp["hidePattern"] as? Bool) ?? false
+        tapToWakeEnable = (resp["tapToWakeEnable"] as? Bool) ?? false
+        lockIdleAutoOffSec = (resp["lockIdleAutoOffSec"] as? Int) ?? 0
         failCount = (resp["failCount"] as? Int) ?? 0
         cooldownRemaining = (resp["cooldownRemaining"] as? Int) ?? 0
         forceNativePassword = (resp["forceNativePassword"] as? Bool) ?? false
@@ -265,6 +269,23 @@ final class OPDUnlockSettingsStore: ObservableObject {
         if let dm = defaultMode { req["defaultMode"] = dm; self.defaultMode = dm }
         if let h = handedness { req["handedness"] = h; self.handedness = h }
         if let hp = hidePattern { req["hidePattern"] = hp; self.hidePattern = hp }
+        Task.detached(priority: .userInitiated) {
+            let resp = OPDUnlockDaemonClient.send(req)
+            await MainActor.run { self.apply(resp) }
+        }
+    }
+
+    func updateWakePrefs(tapToWakeEnable: Bool? = nil, lockIdleAutoOffSec: Int? = nil) {
+        var req: [String: Any] = ["cmd": "set_wake_prefs"]
+        if let tw = tapToWakeEnable {
+            req["tapToWakeEnable"] = tw
+            self.tapToWakeEnable = tw
+        }
+        if let sec = lockIdleAutoOffSec {
+            let clamped = max(0, min(300, sec))
+            req["lockIdleAutoOffSec"] = clamped
+            self.lockIdleAutoOffSec = clamped
+        }
         Task.detached(priority: .userInitiated) {
             let resp = OPDUnlockDaemonClient.send(req)
             await MainActor.run { self.apply(resp) }
@@ -700,6 +721,49 @@ struct OPDUnlockControlCard: View {
                         .controlSize(.mini)
                     }
 
+                    Rectangle()
+                        .fill(Color.white.opacity(0.14))
+                        .frame(height: 0.75)
+
+                    // Opt-in 10 Hz low-power tap-to-wake toggle
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text("息屏单击亮屏（10Hz 低功耗）")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.92))
+                            Text("默认关闭以保持最低息屏功耗；开启后默认 5 秒自动息屏")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.white.opacity(0.65))
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { unlockStore.tapToWakeEnable },
+                            set: { wantOn in
+                                let nextIdle: Int? = (wantOn && unlockStore.lockIdleAutoOffSec == 0) ? 5 : nil
+                                unlockStore.updateWakePrefs(tapToWakeEnable: wantOn,
+                                                            lockIdleAutoOffSec: nextIdle)
+                            }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                    }
+
+                    // Lockscreen idle auto-off timeout picker
+                    HStack {
+                        Text("锁屏无操作息屏")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.92))
+                        Spacer()
+                        HStack(spacing: 4) {
+                            lockIdleChoiceChip("关", sec: 0)
+                            lockIdleChoiceChip("5秒", sec: 5)
+                            lockIdleChoiceChip("10秒", sec: 10)
+                            lockIdleChoiceChip("15秒", sec: 15)
+                            lockIdleChoiceChip("30秒", sec: 30)
+                        }
+                    }
+
                     // Lockout status indicator if non-zero
                     if unlockStore.failCount > 0 || unlockStore.forceNativePassword {
                         HStack(spacing: 6) {
@@ -914,6 +978,22 @@ struct OPDUnlockControlCard: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(on ? Color.white : Color.white.opacity(0.16), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func lockIdleChoiceChip(_ title: String, sec: Int) -> some View {
+        let on = (unlockStore.lockIdleAutoOffSec == sec)
+        Button {
+            unlockStore.updateWakePrefs(lockIdleAutoOffSec: sec)
+        } label: {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(on ? kUnlockBlue : .white.opacity(0.88))
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 3)
+                .background(on ? Color.white : Color.white.opacity(0.16), in: Capsule())
         }
         .buttonStyle(.plain)
     }
