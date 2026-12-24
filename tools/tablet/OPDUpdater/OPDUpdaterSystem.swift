@@ -761,6 +761,40 @@ public enum OPDLocalBuilderBridge {
         return nil
     }
 
+    /// 解析可用的 python3：优先 OPD_PYTHON3，其次 Homebrew/系统路径。
+    /// macOS 26+ 自带的 CLT Python 3.9 在 spawn 子进程时会抛 `Bad file descriptor`，
+    /// 因此对候选解释器做一次 `import subprocess` 冒烟测试，避免整条本机构建链路直接崩溃。
+    public static func resolvePython3() -> String {
+        if let override = ProcessInfo.processInfo.environment["OPD_PYTHON3"], !override.isEmpty,
+           FileManager.default.isExecutableFile(atPath: override) {
+            return override
+        }
+        let candidates = [
+            "/opt/homebrew/bin/python3",
+            "/usr/local/bin/python3",
+            "/usr/bin/python3",
+        ]
+        for candidate in candidates where FileManager.default.isExecutableFile(atPath: candidate) {
+            if python3CanSpawn(candidate) { return candidate }
+        }
+        return "/usr/bin/python3"
+    }
+
+    private static func python3CanSpawn(_ path: String) -> Bool {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: path)
+        proc.arguments = ["-c", "import subprocess,sys; subprocess.run([sys.executable,'-c','pass'],check=True)"]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
     public static func checkBuilder(_ sb: OPDOtaSourceBuild) -> OPDLocalBuilderCheck {
         guard let script = builderScriptPath() else {
             return OPDLocalBuilderCheck(
@@ -771,7 +805,7 @@ public enum OPDLocalBuilderBridge {
         }
         do {
             let out = try OPDProcessRunner.run(
-                "/usr/bin/python3",
+                resolvePython3(),
                 [script, "check", "--workspace", workspaceURL.path, "--json"]
             )
             if let data = out.stdout.data(using: .utf8),
@@ -815,7 +849,7 @@ public enum OPDLocalBuilderBridge {
         if let runtimeDir, !runtimeDir.isEmpty { args += ["--runtime-dir", runtimeDir] }
         if skipClone { args.append("--skip-clone") }
         if skipKernelCache { args.append("--skip-kernelcache") }
-        let out = try OPDProcessRunner.run("/usr/bin/python3", args)
+        let out = try OPDProcessRunner.run(resolvePython3(), args)
         if out.exitCode != 0 {
             throw OPDUpdaterSysError.commandFailed(
                 "ota_local_build.py init",
@@ -838,7 +872,7 @@ public enum OPDLocalBuilderBridge {
             throw OPDUpdaterSysError.stateInvalid("ota_local_build.py not found for source_build OTA")
         }
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.executableURL = URL(fileURLWithPath: resolvePython3())
         var args = [
             script, "build",
             "--source-tarball", tarballURL.path,

@@ -982,27 +982,46 @@ def main() -> int:
         return 0 if res["ready"] else 1
 
     if args.cmd == "fetch-kernelcache":
-        res = fetch_apple_kernelcache(
-            out_path=args.out,
-            ipsw_url=args.ipsw_url,
-            expected_sha256=args.pin,
-            progress=args.progress_ndjson,
-        )
+        try:
+            res = fetch_apple_kernelcache(
+                out_path=args.out,
+                ipsw_url=args.ipsw_url,
+                expected_sha256=args.pin,
+                progress=args.progress_ndjson,
+            )
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            print(
+                "hint: Apple 可能已重新发布该 seed IPSW（同版本号、不同 KernelCache）。"
+                "确认 --ipsw-url 无误后，可显式传入 `--pin <sha256>` 采用新摘要，"
+                "或对 init 使用 `--skip-kernelcache` 跳过本步。",
+                file=sys.stderr,
+            )
+            return 1
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
 
     if args.cmd == "init":
-        res = init_builder(
-            workspace=args.workspace,
-            repo_dir=args.repo_dir,
-            fw_dir=args.fw_dir,
-            esp_dir=args.esp_dir,
-            runtime_dir=args.runtime_dir,
-            ipsw_url=args.ipsw_url,
-            kc_pin=args.pin,
-            skip_clone=args.skip_clone,
-            skip_kernelcache=args.skip_kernelcache,
-        )
+        try:
+            res = init_builder(
+                workspace=args.workspace,
+                repo_dir=args.repo_dir,
+                fw_dir=args.fw_dir,
+                esp_dir=args.esp_dir,
+                runtime_dir=args.runtime_dir,
+                ipsw_url=args.ipsw_url,
+                kc_pin=args.pin,
+                skip_clone=args.skip_clone,
+                skip_kernelcache=args.skip_kernelcache,
+            )
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            print(
+                "hint: Apple 可能已重新发布该 seed IPSW。可显式传入 `--pin <sha256>` 更新摘要，"
+                "或用 `--skip-kernelcache` 跳过（已有 apple-cache 时不影响 OTA 增量编译）。",
+                file=sys.stderr,
+            )
+            return 1
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ready"] else 1
 
