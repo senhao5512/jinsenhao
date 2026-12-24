@@ -34,6 +34,7 @@ static_assert(sizeof(IOEthernetController) == OPD2515_ETHERNET_CONTROLLER_SIZE,
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" int opd2515_lpm_is_sleeping(void);
+extern "C" int opd2515_buttons_is_sleep_paced(void);
 extern "C" {
 void opd2515_usbnet_static_init(void) __asm__("__GLOBAL__sub_I_Opd2515UsbNet.cpp");
 volatile int opd2515_usbnet_state = 0;
@@ -81,8 +82,9 @@ class Opd2515UsbNet : public IOEthernetController {
 
     void rxLoop() {
         while (!__atomic_load_n(&fStopping, __ATOMIC_ACQUIRE)) {
+            const bool darkPaced = (opd2515_lpm_is_sleeping() != 0) || (opd2515_buttons_is_sleep_paced() != 0);
             if (!__atomic_load_n(&fEnabled, __ATOMIC_ACQUIRE) || !fInterface || !fRxBuf || !sm8845_usbnet_active()) {
-                IOSleep(opd2515_lpm_is_sleeping() ? 250u : 20u);
+                IOSleep(darkPaced ? 250u : 20u);
                 continue;
             }
             uint32_t batch = 0;
@@ -102,7 +104,7 @@ class Opd2515UsbNet : public IOEthernetController {
                 fRxDelivered++;
                 batch++;
             }
-            IOSleep(batch > 0 ? 1u : (opd2515_lpm_is_sleeping() ? 200u : 4u));
+            IOSleep(batch > 0 ? 1u : (darkPaced ? 200u : 4u));
         }
     }
 

@@ -1732,6 +1732,10 @@ static bool gpuIsUiActive(uint64_t nowAbs) {
     return false;
 }
 
+extern "C" int opd2515_buttons_is_sleep_paced(void);
+static volatile uint32_t gFastIdleHoldDisabled = 0u;
+static bool fastIdleFenceDone(uint32_t issued);
+
 static uint32_t gpuDefaultBwIdxForOpp(uint32_t opp) {
     uint32_t bwIdx = 0u;
     if (opp < gNumGpu) {
@@ -1922,9 +1926,19 @@ void gpuDcvsTick() {
         nowNs / 1000000ULL, utilPct, passiveDeci, coolDeci, capTable, bwGxCapOpp);
     __atomic_store_n(&gGpuBusyPct, gDcvs.lastBusyPct, __ATOMIC_RELEASE);
 
-    const bool wantMinBw = (nextOpp == prevOpp) &&
+    // Hold settled fast-IFPC MINBW while screen is dark and GPU is idle.
+    // Auto-disables via gFastIdleHoldDisabled if any submit-path restore ever fails.
+    const bool keepFastIdle = (__atomic_load_n(&gFastIdleHoldDisabled, __ATOMIC_ACQUIRE) == 0u) &&
+        prevMinBw && nextOpp == 1u && prevOpp == 1u &&
+        __atomic_load_n(&gGpuIfpcOn, __ATOMIC_ACQUIRE) != 0u &&
+        __atomic_load_n(&gGpuIfpcFast, __ATOMIC_ACQUIRE) != 0u &&
+        opd2515_buttons_is_screen_off() != 0 && !uiActive && !fenceMoved &&
+        gDcvs.idleMs >= 80ULL && gDcvs.lastBusyPct == 0u &&
+        fastIdleFenceDone(curFence) &&
+        (rdG(GPU_GMU_AO_GPU_CX_BUSY_STATUS) & kCxBusyGpu) == 0u;
+    const bool wantMinBw = keepFastIdle || ((nextOpp == prevOpp) &&
         (__atomic_load_n(&gGpuMinbwWant, __ATOMIC_ACQUIRE) != 0u) &&
-        gDcvs.idleMs >= 80ULL && !fenceMoved && !uiActive;
+        gDcvs.idleMs >= 80ULL && !fenceMoved && !uiActive);
     const bool leaveMinBw = prevMinBw && (nextOpp != prevOpp || fenceMoved || uiActive || !wantMinBw);
     const bool effMinBw = wantMinBw ? true : (prevMinBw && !leaveMinBw);
 
@@ -2370,6 +2384,10 @@ uint32_t gRingAt = 0;
 int gCoreCb = -1, gCoreSmr[2] = {-1, -1};
 uint32_t gCoreOldCbar = 0, gCoreOldCba2r = 0, gCoreOldActlr = 0;
 volatile uint32_t *gFenceView = nullptr;
+static bool fastIdleFenceDone(uint32_t issued) {
+    const volatile uint32_t *view = gFenceView;
+    return view && view[kFenceOff / 4u] == issued;
+}
 volatile uint32_t *gRingView = nullptr;
 
 // ---- Stage 4.4 Persistent GPU Service State ----
@@ -4112,9 +4130,17 @@ void runGpuProbe(void *arg, wait_result_t) {
                         if (wantDcvs && !isDcvs) gpuDcvsEnable();
                         else if (!wantDcvs && isDcvs) gpuDcvsDisable("cmd");
 
-                        const uint32_t waitMs = (__atomic_load_n(&gGpuDcvsOn, __ATOMIC_ACQUIRE) != 0u ||
-                                                 __atomic_load_n(&gGpuIfpcOn, __ATOMIC_ACQUIRE) != 0u ||
-                                                 __atomic_load_n(&gGpuIfpcWant, __ATOMIC_ACQUIRE) != 0u) ? 16u : 2000u;
+                        const bool gpuPollOn = (__atomic_load_n(&gGpuDcvsOn, __ATOMIC_ACQUIRE) != 0u ||
+                                                __atomic_load_n(&gGpuIfpcOn, __ATOMIC_ACQUIRE) != 0u ||
+                                                __atomic_load_n(&gGpuIfpcWant, __ATOMIC_ACQUIRE) != 0u);
+                        const bool settledDarkIdle = gpuPollOn &&
+                            (__atomic_load_n(&gFastIdleHoldDisabled, __ATOMIC_ACQUIRE) == 0u) &&
+                            (opd2515_buttons_is_sleep_paced() != 0) &&
+                            (__atomic_load_n(&gGpuMinbwActive, __ATOMIC_ACQUIRE) != 0u) &&
+                            (gDcvs.idleMs >= 200ULL) &&
+                            fastIdleFenceDone(__atomic_load_n(&gLastFence, __ATOMIC_ACQUIRE)) &&
+                            (gGpu && gmuReadable() && (rdG(GPU_GMU_AO_GPU_CX_BUSY_STATUS) & kCxBusyGpu) == 0u);
+                        const uint32_t waitMs = gpuPollOn ? (settledDarkIdle ? 96u : 16u) : 2000u;
                         assert_wait_timeout(reinterpret_cast<event_t>(&gGpuDcvsEvt), THREAD_UNINT, waitMs, NSEC_PER_MSEC);
                         (void)thread_block(THREAD_CONTINUE_NULL);
                         if (!__atomic_load_n(&gApiUp, __ATOMIC_ACQUIRE)) break;
@@ -4132,7 +4158,7 @@ void runGpuProbe(void *arg, wait_result_t) {
                         if (watchNs < 2000ULL * NSEC_PER_MSEC) continue;
                         lastWatchAbs = nowAbs;
 
-                        if ((++ipsPoll % 5u) == 0u) {
+                        if (opd2515_buttons_is_screen_off() == 0 && (++ipsPoll % 5u) == 0u) {
                             (void)opd2515_dump_ws_crash(0);
                         }
                         const uint32_t fsr = smmuReadable() ? rd32(gSmmu + smmuCb(0) + kCbFsr) : 0u;
@@ -4523,7 +4549,13 @@ int opd2515_gpu_agx_submit(uint32_t id, const uint64_t *ib, const uint32_t *dwor
         uint32_t opp = __atomic_load_n(&gIfpcSavedOpp, __ATOMIC_ACQUIRE);
         if (opp < 1u) opp = 1u;
         if (opp >= gNumGpu) opp = gFixedGpuOpp;
-        if (gpuVoteOpp(opp, true, false)) {
+        bool restored = gpuVoteOpp(opp, true, false);
+        if (!restored) {
+            __atomic_store_n(&gFastIdleHoldDisabled, 1u, __ATOMIC_RELEASE);
+            restored = gpuVoteOpp(1u, true, false);
+            if (restored) opp = 1u;
+        }
+        if (restored) {
             gDcvs.curOpp = opp;
             gDcvs.idleMs = 0ULL;
             gDcvs.downStreak = 0u;
